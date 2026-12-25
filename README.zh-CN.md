@@ -56,6 +56,7 @@
 │   └── model-preparation.md       # trunk40.gguf、pack/、DFlash2 包的生成方法
 ├── profiles/
 │   └── expert-profile-40x256.bin  # 81 KB 专家路由频率画像（40 层 × 256 专家）
+├── oc/                            # 可选：GPU 超频持久化（nvidia-oc + systemd 服务 + 休眠恢复钩子）
 ├── scripts/
 │   ├── start.sh                   # 通用启动脚本（自动替换路径、检测端口和文件）
 │   ├── install-desktop.sh         # 安装 GNOME 桌面快捷方式与图标
@@ -152,6 +153,33 @@ MODEL_DIR=/你的/模型目录 ./scripts/qwen4-session.sh list   # 列出已存 
 | `--ple-io direct` | 引擎实测未缓冲 4K 随机读仅 **~57 MB/s**（13,844 行/秒），提示可能卡顿 | 无独立缓存（DRAM-less）NVMe 更适合走页缓存 `mmap` |
 | `--ple-io ram` | 13.1 GiB `mlock` 失败（硬 `RLIMIT_MEMLOCK` 仅 **8 MiB**），退化为可回收预填页且启动慢 12.4 秒 | 非 root 锁不住内存；页缓存热后 `mmap` 速度相当 |
 | `--kv-resident` KV 内存分层 / `--kv q4_0` 4-bit KV | 32K KV 仅占 0.35 GiB（85 槽），`--kv-grow` 已按需借还槽位 | 没有容量墙要解决，反而增加 PCIe 读取或精度代价 |
+| `nvidia-oc` 核心 `+200 MHz`（早期配置里的默认值） | INT8 attention kernel 有 **0.64%~2.4%** 的迭代算错；+165 MHz 仍有 0.94%，+175 MHz 为 0.27%~0.38% | 静默算错——表现为 `CUDA error: an illegal memory access was encountered` 或直接输出错误结果，而不是变慢 |
+| `nvidia-oc` 显存 `+4000` / `+5000 MT/s` | +4000：bf16 GEMM **每次**都算错、10 GB 图案校验失败；+5000：GPU 锁死、驱动看门狗触发、必须重启 | 拿不到可用收益，直接硬件级故障 |
+
+## 可选：GPU 超频持久化（`oc/`）
+
+`oc/` 提供一个基于 NVML 的小工具（`nvidia-oc`），以及让它在重启和休眠后依然生效的 systemd 服务与恢复钩子。它通过 ctypes 直接调 NVML，**不需要 X 显示、也不需要 `nvidia-settings`**，无头环境可用。
+
+```bash
+sudo bash oc/install.sh              # 安装脚本 + 服务 + 恢复钩子；已存在的 /etc/nvidia-oc.conf 不会被覆盖
+sudo systemctl start nvidia-oc.service
+nvidia-oc status                     # 查看当前真正生效的值
+sudo nvidia-oc reset                 # 随时恢复出厂
+```
+
+采用的参数（`oc/nvidia-oc.conf`）：**核心 +150 MHz、显存 +3500 MT/s（18 → 21 Gbps）、功耗墙 182 W**。
+
+按 [`benchmarks/README.md`](benchmarks/README.md) 里的 ABBA 方法在本机实测——12 个 arm、48 次请求、同一引擎进程、arm 之间在线切换超频：
+
+| | 出厂 | 超频 | 变化 |
+|---|---:|---:|---:|
+| 解码中位 | 100.7 tok/s | 118.2 tok/s | **+17.4%**（Mann-Whitney p = 0.0106） |
+| 预填充中位 | 171.3 tok/s | 177.8 tok/s | +3.8% |
+| 草稿接受率 | 62.9% | 62.7% | 无变化 |
+
+解码受显存带宽限制，跟随显存时钟（+20.0%，8,751 → 10,501 MHz）；预填充受算力限制，跟随核心频率（+4.7%，2,804 → 2,935 MHz）。原始数据：[`benchmarks/oc-abba.csv`](benchmarks/oc-abba.csv)。
+
+**这组参数是受稳定性限制，而不是受性能限制。** `oc/nvidia-oc.conf` 里记录了实测边界：核心 ≥ +165 MHz 会让 INT8 kernel 静默算错，显存 ≥ +4000 MT/s 会让 GEMM 结果直接损坏，+5000 MT/s 会把 GPU 锁死到必须重启。这一点对本仓库尤其重要——预填充走的是 W8A8 INT8 Tensor Core GEMM，**算错比崩溃更危险**。
 
 ## 许可证与致谢
 

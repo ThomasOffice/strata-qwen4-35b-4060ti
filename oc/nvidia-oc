@@ -1,0 +1,481 @@
+#!/usr/bin/python3
+"""nvidia-oc — 通过 NVML 应用 / 复位 / 查看 NVIDIA GPU 超频设置。
+
+为什么不用 nvidia-settings：在 systemd（root、无 DISPLAY）环境下它会报
+"The control display is undefined" 或 "Authorization required"，即必须
+有 X 显示和授权。这里直接调用 libnvidia-ml.so.1，完全不依赖 X。
+
+用法:
+    sudo nvidia-oc apply     应用 /etc/nvidia-oc.conf（开机由 systemd 调用）
+    sudo nvidia-oc reset     恢复出厂（偏移清零 + 功耗墙回默认）
+    nvidia-oc status         查看配置与当前生效值（无需 root）
+
+配置: /etc/nvidia-oc.conf（可用环境变量 NVIDIA_OC_CONF 覆盖）
+"""
+
+import ctypes
+import os
+import subprocess
+import sys
+import time
+
+CONF = os.environ.get("NVIDIA_OC_CONF", "/etc/nvidia-oc.conf")
+LIB_NAME = "libnvidia-ml.so.1"
+NVML_SUCCESS = 0
+NVML_CLOCK_GRAPHICS = 0
+NVML_CLOCK_MEM = 2
+
+DEFAULT_CFG = {
+    "GPU_INDEX": 0,
+    # 兜底默认值: 仅在 /etc/nvidia-oc.conf 缺失对应字段时生效。
+    # 取值与 oc/nvidia-oc.conf 一致（实测验证过的稳定点），不要改回 +200/+2000:
+    # 核心 ≥ +165 会让 INT8 kernel 静默算错，显存 ≥ +4000 会大面积损坏。
+    "CORE_OFFSET": 150,   # MHz
+    "MEM_OFFSET": 3500,   # MT/s（2x DDR 口径，与 nvidia-settings 一致）
+    "POWER_LIMIT": 182,   # W，0 = 不改动
+    "FAN_SPEED": 0,       # %，0 = 不接管风扇
+}
+
+
+def log(msg):
+    print(f"[nvidia-oc] {msg}", flush=True)
+
+
+def err(msg):
+    print(f"[nvidia-oc] ERROR: {msg}", file=sys.stderr, flush=True)
+
+
+def load_conf():
+    cfg = dict(DEFAULT_CFG)
+    try:
+        with open(CONF, encoding="utf-8") as fh:
+            for raw in fh:
+                line = raw.split("#", 1)[0].strip()
+                if not line or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip().upper()
+                val = val.strip().strip('"').strip("'")
+                if key in cfg:
+                    try:
+                        cfg[key] = int(val)
+                    except ValueError:
+                        err(f"配置项 {key} 的值 {val!r} 不是整数，沿用默认值 {cfg[key]}")
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        err(f"读取 {CONF} 失败: {exc}")
+    return cfg
+
+
+def require_root(action):
+    if os.geteuid() != 0:
+        err(f"需要 root 权限: sudo nvidia-oc {action}")
+        sys.exit(1)
+
+
+class NVML:
+    """libnvidia-ml 的极简 ctypes 封装。"""
+
+    def __init__(self):
+        self.lib = ctypes.CDLL(LIB_NAME)
+        L = self.lib
+        L.nvmlInit_v2.restype = ctypes.c_int
+        L.nvmlShutdown.restype = ctypes.c_int
+        L.nvmlErrorString.restype = ctypes.c_char_p
+        L.nvmlErrorString.argtypes = [ctypes.c_int]
+
+        L.nvmlDeviceGetHandleByIndex_v2.argtypes = [
+            ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p)]
+        L.nvmlDeviceGetHandleByIndex_v2.restype = ctypes.c_int
+
+        L.nvmlDeviceGetName.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint]
+        L.nvmlDeviceGetName.restype = ctypes.c_int
+
+        for fn in ("nvmlDeviceGetGpcClkVfOffset", "nvmlDeviceGetMemClkVfOffset"):
+            getattr(L, fn).argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+            getattr(L, fn).restype = ctypes.c_int
+        for fn in ("nvmlDeviceSetGpcClkVfOffset", "nvmlDeviceSetMemClkVfOffset"):
+            getattr(L, fn).argtypes = [ctypes.c_void_p, ctypes.c_int]
+            getattr(L, fn).restype = ctypes.c_int
+        for fn in ("nvmlDeviceGetGpcClkMinMaxVfOffset", "nvmlDeviceGetMemClkMinMaxVfOffset"):
+            getattr(L, fn).argtypes = [
+                ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+            getattr(L, fn).restype = ctypes.c_int
+
+        for fn in ("nvmlDeviceGetPowerManagementLimit", "nvmlDeviceGetPowerManagementDefaultLimit",
+                   "nvmlDeviceGetNumFans"):
+            getattr(L, fn).argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint)]
+            getattr(L, fn).restype = ctypes.c_int
+        L.nvmlDeviceGetPowerManagementLimitConstraints.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]
+        L.nvmlDeviceGetPowerManagementLimitConstraints.restype = ctypes.c_int
+        L.nvmlDeviceSetPowerManagementLimit.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        L.nvmlDeviceSetPowerManagementLimit.restype = ctypes.c_int
+        L.nvmlDeviceSetFanSpeed_v2.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint]
+        L.nvmlDeviceSetFanSpeed_v2.restype = ctypes.c_int
+
+        for fn in ("nvmlDeviceGetMaxClockInfo", "nvmlDeviceGetClockInfo"):
+            getattr(L, fn).argtypes = [
+                ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_uint)]
+            getattr(L, fn).restype = ctypes.c_int
+
+    # --- 基础 ---
+    def errstr(self, rc):
+        if rc is None:
+            return "未知错误"
+        s = self.lib.nvmlErrorString(rc)
+        return s.decode(errors="replace") if s else f"rc={rc}"
+
+    def init(self):
+        return self.lib.nvmlInit_v2()
+
+    def shutdown(self):
+        return self.lib.nvmlShutdown()
+
+    def handle(self, idx):
+        h = ctypes.c_void_p()
+        rc = self.lib.nvmlDeviceGetHandleByIndex_v2(idx, ctypes.byref(h))
+        return (h if rc == NVML_SUCCESS else None), rc
+
+    def name(self, h):
+        buf = ctypes.create_string_buffer(96)
+        rc = self.lib.nvmlDeviceGetName(h, buf, 96)
+        return (buf.value.decode(errors="replace") if rc == NVML_SUCCESS else None), rc
+
+    # --- 读取 ---
+    def _get_int(self, fn, h):
+        v = ctypes.c_int()
+        rc = fn(h, ctypes.byref(v))
+        return (v.value if rc == NVML_SUCCESS else None), rc
+
+    def _get_uint(self, fn, h, clock_type=None):
+        v = ctypes.c_uint()
+        if clock_type is None:
+            rc = fn(h, ctypes.byref(v))
+        else:
+            rc = fn(h, clock_type, ctypes.byref(v))
+        return (v.value if rc == NVML_SUCCESS else None), rc
+
+    def gpc_offset(self, h):
+        return self._get_int(self.lib.nvmlDeviceGetGpcClkVfOffset, h)
+
+    def mem_offset(self, h):
+        return self._get_int(self.lib.nvmlDeviceGetMemClkVfOffset, h)
+
+    def _get_range(self, fn, h):
+        mn, mx = ctypes.c_int(), ctypes.c_int()
+        rc = fn(h, ctypes.byref(mn), ctypes.byref(mx))
+        return ((mn.value, mx.value) if rc == NVML_SUCCESS else None), rc
+
+    def gpc_range(self, h):
+        return self._get_range(self.lib.nvmlDeviceGetGpcClkMinMaxVfOffset, h)
+
+    def mem_range(self, h):
+        return self._get_range(self.lib.nvmlDeviceGetMemClkMinMaxVfOffset, h)
+
+    def power_limit_mw(self, h):
+        return self._get_uint(self.lib.nvmlDeviceGetPowerManagementLimit, h)
+
+    def power_default_mw(self, h):
+        return self._get_uint(self.lib.nvmlDeviceGetPowerManagementDefaultLimit, h)
+
+    def power_constraints_mw(self, h):
+        mn, mx = ctypes.c_uint(), ctypes.c_uint()
+        rc = self.lib.nvmlDeviceGetPowerManagementLimitConstraints(
+            h, ctypes.byref(mn), ctypes.byref(mx))
+        return ((mn.value, mx.value) if rc == NVML_SUCCESS else None), rc
+
+    def max_clock(self, h, clock_type):
+        return self._get_uint(self.lib.nvmlDeviceGetMaxClockInfo, h, clock_type)
+
+    def cur_clock(self, h, clock_type):
+        return self._get_uint(self.lib.nvmlDeviceGetClockInfo, h, clock_type)
+
+    def num_fans(self, h):
+        return self._get_uint(self.lib.nvmlDeviceGetNumFans, h)
+
+    # --- 写入（需要 root） ---
+    def set_gpc(self, h, mhz):
+        return self.lib.nvmlDeviceSetGpcClkVfOffset(h, mhz)
+
+    def set_mem(self, h, mts):
+        return self.lib.nvmlDeviceSetMemClkVfOffset(h, mts)
+
+    def set_power_mw(self, h, mw):
+        return self.lib.nvmlDeviceSetPowerManagementLimit(h, mw)
+
+    def set_fan(self, h, fan, pct):
+        return self.lib.nvmlDeviceSetFanSpeed_v2(h, fan, pct)
+
+
+def open_nvml():
+    try:
+        return NVML()
+    except OSError as exc:
+        err(f"加载 {LIB_NAME} 失败: {exc}")
+        return None
+
+
+def wait_ready(nvml, idx, timeout=120):
+    """等驱动就绪（开机时模块可能还没加载完）。"""
+    deadline = time.time() + timeout
+    last_rc = None
+    while time.time() < deadline:
+        rc = nvml.init()
+        if rc == NVML_SUCCESS:
+            h, rc2 = nvml.handle(idx)
+            if h is not None:
+                return h
+            last_rc = rc2
+        else:
+            last_rc = rc
+        time.sleep(2)
+    err(f"GPU {idx} 在 {timeout} 秒内未就绪: {nvml.errstr(last_rc)}")
+    return None
+
+
+def _fmt(value, unit="", signed=False):
+    if value is None:
+        return "不支持"
+    if signed:
+        return f"{value:+d}{unit}"
+    return f"{value}{unit}"
+
+
+def cmd_apply():
+    require_root("apply")
+    cfg = load_conf()
+    nvml = open_nvml()
+    if nvml is None:
+        return 1
+    h = wait_ready(nvml, cfg["GPU_INDEX"])
+    if h is None:
+        return 1
+
+    name, _ = nvml.name(h)
+    # 基准 = 当前上限 − 当前已生效的偏移。这样重复 apply（重启服务）也是幂等的，
+    # 否则第二次运行会把“已偏移的上限”当成出厂基准，期望值翻倍而误判失败。
+    gpc_before, _ = nvml.gpc_offset(h)
+    mem_before, _ = nvml.mem_offset(h)
+    sm_before, _ = nvml.max_clock(h, NVML_CLOCK_GRAPHICS)
+    mem_max_before, _ = nvml.max_clock(h, NVML_CLOCK_MEM)
+    base_sm = (sm_before - gpc_before
+               if sm_before is not None and gpc_before is not None else None)
+    base_mem = (mem_max_before - mem_before // 2
+                if mem_max_before is not None and mem_before is not None else None)
+    log(f"设备: {name} (index {cfg['GPU_INDEX']})")
+    if gpc_before or mem_before:
+        log(f"检测到已有偏移（核心 {gpc_before:+d} MHz / 显存 {mem_before:+d} MT/s），将覆盖")
+    rc_total = 0
+
+    # 核心偏移
+    gpc = cfg["CORE_OFFSET"]
+    rng, _ = nvml.gpc_range(h)
+    if rng and not (rng[0] <= gpc <= rng[1]):
+        err(f"CORE_OFFSET={gpc} 超出允许范围 {rng[0]}~{rng[1]}，已跳过")
+        rc_total = 1
+    else:
+        rc = nvml.set_gpc(h, gpc)
+        if rc == NVML_SUCCESS:
+            log(f"OK   核心偏移 = {gpc:+d} MHz")
+        else:
+            err(f"核心偏移设置失败: {nvml.errstr(rc)}")
+            rc_total = 1
+
+    # 显存偏移（2x DDR 口径）
+    mem = cfg["MEM_OFFSET"]
+    rng, _ = nvml.mem_range(h)
+    if rng and not (rng[0] <= mem <= rng[1]):
+        err(f"MEM_OFFSET={mem} 超出允许范围 {rng[0]}~{rng[1]}，已跳过")
+        rc_total = 1
+    else:
+        rc = nvml.set_mem(h, mem)
+        if rc == NVML_SUCCESS:
+            log(f"OK   显存偏移 = {mem:+d} MT/s")
+        else:
+            err(f"显存偏移设置失败: {nvml.errstr(rc)}")
+            rc_total = 1
+
+    # 功耗墙
+    watts = cfg["POWER_LIMIT"]
+    if watts == 0:
+        log("跳过功耗墙 (POWER_LIMIT=0)")
+    else:
+        mw = watts * 1000
+        cons, _ = nvml.power_constraints_mw(h)
+        if cons and not (cons[0] <= mw <= cons[1]):
+            clamped = max(cons[0], min(cons[1], mw))
+            err(f"POWER_LIMIT={watts}W 超出固件范围 "
+                f"{cons[0] // 1000}~{cons[1] // 1000}W，改用 {clamped // 1000}W")
+            mw = clamped
+        rc = nvml.set_power_mw(h, mw)
+        if rc == NVML_SUCCESS:
+            log(f"OK   功耗墙 = {mw // 1000} W")
+        else:
+            err(f"功耗墙设置失败: {nvml.errstr(rc)}")
+            rc_total = 1
+
+    # 风扇
+    speed = cfg["FAN_SPEED"]
+    if speed <= 0:
+        log("风扇保持自动 (FAN_SPEED=0)")
+    else:
+        n, rc = nvml.num_fans(h)
+        if rc != NVML_SUCCESS or not n:
+            err(f"读取风扇数量失败（{nvml.errstr(rc)}），未接管风扇")
+        else:
+            for i in range(n):
+                rc = nvml.set_fan(h, i, speed)
+                if rc == NVML_SUCCESS:
+                    log(f"OK   fan:{i} = {speed}%")
+                else:
+                    err(f"fan:{i} 设置失败: {nvml.errstr(rc)}")
+                    rc_total = 1
+
+    # 校验：回读 + 对比频率上限
+    gpc_now, _ = nvml.gpc_offset(h)
+    mem_now, _ = nvml.mem_offset(h)
+    pl_now, _ = nvml.power_limit_mw(h)
+    sm_now, _ = nvml.max_clock(h, NVML_CLOCK_GRAPHICS)
+    mem_max_now, _ = nvml.max_clock(h, NVML_CLOCK_MEM)
+    log(f"回读: 核心偏移 {_fmt(gpc_now, ' MHz', True)}，"
+        f"显存偏移 {_fmt(mem_now, ' MT/s', True)}，"
+        f"功耗墙 {_fmt(pl_now // 1000 if pl_now else None, ' W')}")
+
+    # 频率上限按硬件步进取整（Ada 核心约 15 MHz 一档），所以允许小幅偏差
+    tol = 15
+    if base_sm is not None and sm_now is not None:
+        exp = base_sm + gpc
+        if abs(sm_now - exp) <= tol:
+            log(f"校验 核心上限 {base_sm} -> {sm_now} MHz（期望 {exp}，步进取整）  OK")
+        else:
+            log(f"校验 核心上限 {base_sm} -> {sm_now} MHz（期望 {exp}）  注意：不一致")
+    if base_mem is not None and mem_max_now is not None:
+        exp = base_mem + mem // 2
+        if abs(mem_max_now - exp) <= tol:
+            log(f"校验 显存上限 {base_mem} -> {mem_max_now} MHz（期望 {exp}）  OK")
+        elif abs(mem_max_now - (base_mem + mem)) <= tol:
+            err(f"显存偏移单位是 1x 时钟口径（不是 2x DDR），请把 MEM_OFFSET 改为 {mem // 2}")
+            rc_total = 1
+        else:
+            err(f"显存上限与期望不符：{base_mem} -> {mem_max_now} MHz（期望 {exp}），请人工确认")
+            rc_total = 1
+
+    if rc_total == 0:
+        log("全部应用成功")
+    else:
+        err("有项目失败，见上方输出")
+    nvml.shutdown()
+    return rc_total
+
+
+def cmd_reset():
+    require_root("reset")
+    cfg = load_conf()
+    nvml = open_nvml()
+    if nvml is None:
+        return 1
+    h = wait_ready(nvml, cfg["GPU_INDEX"])
+    if h is None:
+        return 1
+
+    rc_total = 0
+    for label, setter in (("核心偏移", nvml.set_gpc), ("显存偏移", nvml.set_mem)):
+        rc = setter(h, 0)
+        if rc == NVML_SUCCESS:
+            log(f"OK   {label} = 0")
+        else:
+            err(f"{label} 复位失败: {nvml.errstr(rc)}")
+            rc_total = 1
+
+    default_mw, _ = nvml.power_default_mw(h)
+    if default_mw:
+        rc = nvml.set_power_mw(h, default_mw)
+        if rc == NVML_SUCCESS:
+            log(f"OK   功耗墙 = {default_mw // 1000} W（默认）")
+        else:
+            err(f"功耗墙复位失败: {nvml.errstr(rc)}")
+            rc_total = 1
+    else:
+        err("读取默认功耗墙失败，功耗墙未改动")
+
+    log("已复位到出厂设置（若此前手动接管过风扇，需重启或用 nvidia-settings 恢复自动）")
+    nvml.shutdown()
+    return rc_total
+
+
+def _systemctl(*args):
+    try:
+        out = subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=5)
+        return (out.stdout or out.stderr).strip()
+    except Exception as exc:  # noqa: BLE001
+        return f"<{exc}>"
+
+
+def cmd_status():
+    cfg = load_conf()
+    print(f"== 配置 ({CONF}) ==")
+    print("  " + "  ".join(
+        f"{k}={cfg[k]}" for k in ("GPU_INDEX", "CORE_OFFSET", "MEM_OFFSET",
+                                 "POWER_LIMIT", "FAN_SPEED")))
+
+    nvml = open_nvml()
+    if nvml is None:
+        return 1
+    rc = nvml.init()
+    if rc != NVML_SUCCESS:
+        err(f"NVML 初始化失败: {nvml.errstr(rc)}")
+        return 1
+    h, rc = nvml.handle(cfg["GPU_INDEX"])
+    if h is None:
+        err(f"获取 GPU {cfg['GPU_INDEX']} 失败: {nvml.errstr(rc)}")
+        nvml.shutdown()
+        return 1
+
+    name, _ = nvml.name(h)
+    gpc, _ = nvml.gpc_offset(h)
+    mem, _ = nvml.mem_offset(h)
+    grng, _ = nvml.gpc_range(h)
+    mrng, _ = nvml.mem_range(h)
+    pl, _ = nvml.power_limit_mw(h)
+    pd, _ = nvml.power_default_mw(h)
+    pc, _ = nvml.power_constraints_mw(h)
+    sm_max, _ = nvml.max_clock(h, NVML_CLOCK_GRAPHICS)
+    mem_max, _ = nvml.max_clock(h, NVML_CLOCK_MEM)
+    sm_cur, _ = nvml.cur_clock(h, NVML_CLOCK_GRAPHICS)
+    mem_cur, _ = nvml.cur_clock(h, NVML_CLOCK_MEM)
+
+    print("== 当前生效值 (NVML) ==")
+    print(f"  设备        : {name}")
+    print(f"  核心偏移    : {_fmt(gpc, ' MHz', True)}"
+          + (f"   (允许 {grng[0]} ~ {grng[1]})" if grng else ""))
+    print(f"  显存偏移    : {_fmt(mem, ' MT/s', True)}"
+          + (f"   (允许 {mrng[0]} ~ {mrng[1]})" if mrng else ""))
+    print(f"  功耗墙      : {_fmt(pl // 1000 if pl else None, ' W')}"
+          f"   (默认 {_fmt(pd // 1000 if pd else None, ' W')}"
+          + (f"，范围 {pc[0] // 1000} ~ {pc[1] // 1000} W)" if pc else ")"))
+    print(f"  频率上限    : 核心 {_fmt(sm_max, ' MHz')} / 显存 {_fmt(mem_max, ' MHz')}")
+    print(f"  当前频率    : 核心 {_fmt(sm_cur, ' MHz')} / 显存 {_fmt(mem_cur, ' MHz')}")
+
+    print("== 服务状态 ==")
+    print(f"  enabled : {_systemctl('is-enabled', 'nvidia-oc.service')}")
+    print(f"  active  : {_systemctl('is-active', 'nvidia-oc.service')}")
+    nvml.shutdown()
+    return 0
+
+
+def main(argv):
+    action = argv[1] if len(argv) > 1 else "status"
+    if action == "apply":
+        return cmd_apply()
+    if action == "reset":
+        return cmd_reset()
+    if action == "status":
+        return cmd_status()
+    print("用法: nvidia-oc {apply|reset|status}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

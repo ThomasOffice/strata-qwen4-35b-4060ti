@@ -1,0 +1,18 @@
+[Unit]
+Description=NVIDIA GPU overclock (nvidia-oc)
+Documentation=man:nvidia-smi
+After=local-fs.target systemd-modules-load.service
+# 删掉 /etc/nvidia-oc.conf 即可让本服务整体跳过 (应急开关)
+ConditionPathExists=/etc/nvidia-oc.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# 脚本内部会等待驱动就绪 (最多 120 秒), 所以这里不需要 graphical.target
+ExecStart=/usr/local/bin/nvidia-oc apply
+TimeoutStartSec=180
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
