@@ -10,7 +10,7 @@ Measured on a single consumer desktop GPU with Strata CLI `0.2.41` (engine `0.1.
 | GPU | NVIDIA GeForce RTX 4060 Ti 16 GB (Ada Lovelace, `sm_89`) |
 | PCIe link | **PCIe 3.0 x8** (8.0 GT/s, measured link ~**6.1 GB/s**) |
 | CPU | Intel Xeon E5-2698B v3 @ 2.00 GHz (16 cores / 32 threads, Haswell-EP, AVX2) |
-| RAM | 62.7 GiB DDR4 + 8 GiB swap |
+| RAM | 62.7 GiB DDR3 + 8 GiB swap |
 | OS | Fedora Linux 45 (x86_64) |
 
 ## Model & Runtime Configuration / 模型与运行参数

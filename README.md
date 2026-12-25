@@ -10,7 +10,7 @@ Run **Qwen4-35B-A3B** (35B MoE, ~3B active) on a **16 GB GPU over slow PCIe 3.0 
 
 - **~120 tok/s decode** on a 16 GB card (median **121.5 tok/s** over 17 fixed 400-token generations, peak **133.2 tok/s**; warmed ABBA runs reach **~140 tok/s** median overall).
 - **~3,706–3,833 tok/s prefill** on cold 32K-token prompts (32,033 tokens read from scratch in **8.36 s**).
-- **Works on slow PCIe**: GPU runs at **PCIe 3.0 x8 (~6.1 GB/s)** on a 2014-era Xeon E5-2698B v3 (16C/32T, DDR4) — no PCIe 4.0/5.0, no DDR5 needed.
+- **Works on slow PCIe**: GPU runs at **PCIe 3.0 x8 (~6.1 GB/s)** on a 2014-era Xeon E5-2698B v3 (16C/32T, DDR3) — no PCIe 4.0/5.0, no DDR4/DDR5 needed.
 - **Hot-expert VRAM cache + real desktop headroom**: ~4,760–4,857 of 10,240 experts stay in VRAM (~9.0 GiB), pre-filled from an included 81 KB routing profile in 1.6 s, achieving **85–95% hit rate** during decode. `--vram-reserve-mib 1024` keeps **>1 GiB VRAM free** for desktop apps (measured 1,135 MiB free while serving idle and ~1,052 MiB after a 32K prompt), avoiding the driver's <512 MiB paging cliff.
 - **Elastic 256K context**: `int8` KV cache that grows on demand and borrows VRAM slots from the expert cache (`--kv-grow`).
 - **Disk session hydration**: save a long conversation to disk in ~1 s and restore it into a fresh server process in ~0.7–1.6 s (instead of a 8.5–26 s cold prefill), via `slot_save_path` + `scripts/qwen4-session.sh`.
@@ -25,7 +25,7 @@ Tested with Strata CLI `0.2.41` / engine `0.1.93` on Fedora Linux 45:
 | GPU | RTX 4060 Ti 16 GB (`sm_89`, Ada Lovelace) |
 | PCIe link | PCIe 3.0 x8 (measured ~6.1 GB/s) |
 | CPU | Xeon E5-2698B v3 @ 2.0 GHz (AVX2 only, Haswell-EP) |
-| RAM | 62.7 GiB DDR4 |
+| RAM | 62.7 GiB DDR3 |
 
 | Workload | Runs | Mean Decode | Median Decode | Peak Prefill | Draft Acceptance |
 |---|---:|---:|---:|---:|---:|
