@@ -110,10 +110,6 @@ Then search for **"启动 Qwen4-35B-A3B (Strata)"** or **"Start Qwen4-35B-A3B (S
 - **Chinese prompt drafting**: If draft acceptance is low in Chinese, extend `draft_vocab.bin` with CJK tokens using Strata's `tools/draft_vocab.py --add cjk` (see `docs/model-preparation.md`).
 - **Context length**: Default is `262,144` (`262K`) with `int8` KV. KV cache starts small in VRAM and grows elastically. Raising it higher on 16 GB will eat into the expert cache and lower decode speed.
 
-## A Note on Engine Choice (Strata vs. Seppia / others)
-
-On 24 GB cards (RTX 3090/4090) where the whole model fits in VRAM, engines like Seppia with NVFP4 and hybrid DFlash2+Suffix can hit 500–800+ tok/s. On a **16 GB card over PCIe 3.0 x8**, model spilling over the PCIe link dominates. In our setup Strata's profile-driven expert cache plus PCIe-aware CPU miss pool reaches ~120 tok/s sustained decode on commodity DDR4 hardware. Always benchmark with your own workload and context lengths.
-
 ## License & Credits
 
 - Scripts, config templates, and documentation: **MIT** (see [LICENSE](LICENSE)). Model weights and engines are **not** covered by this license.

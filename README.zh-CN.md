@@ -104,10 +104,6 @@ MODEL_DIR=/你的/模型目录 DRAFT_DIR=/你的/dflash2目录 ./scripts/start.s
 - **中文生成接受率低**：默认草稿词表偏英文和代码，可以用 Strata 自带 `tools/draft_vocab.py --add cjk` 给 `draft_vocab.bin` 补充汉字词元（命令见 `docs/model-preparation.md`）。
 - **上下文长度**：默认上限 `262,144`（256K），KV 类型 `int8` 且按需增长。继续调大上限会挤占专家缓存空间，反而降低解码速度。
 
-## 关于引擎选择（Strata vs Seppia 等）
-
-在 24 GB 显存的 RTX 3090/4090 上，模型能完整放进显存，Seppia 配合 NVFP4 和 DFlash2 确实能跑到 500–800+ tok/s。但在 **16 GB 显存 + PCIe 3.0 x8** 的机器上，权重跨 PCIe 搬运才是最大瓶颈。这套配置靠 Strata 的画像专家缓存和 PCIe 自适应 CPU 专家池，在老至强 + DDR4 上做到了约 120 tok/s 的持续解码。
-
 ## 许可证与致谢
 
 - 脚本、配置模板与文档采用 **MIT** 许可证（见 [LICENSE](LICENSE)）。模型权重与推理引擎本身不受本许可证约束，请遵守各自原始许可证。
