@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Start Qwen4-35B-A3B (Strata)
+Name[zh_CN]=启动 Qwen4-35B-A3B (Strata)
+Comment=Start the Qwen4-35B-A3B model server on Strata with DFlash2
+Comment[zh_CN]=一键启动 Qwen4-35B-A3B 模型服务（Strata + DFlash2）
+# Reference template — run scripts/install-desktop.sh to generate an active launcher
+# with real paths in ~/.local/share/applications/.
+Exec=ptyxis --title "Strata - Qwen4-35B-A3B" -- env MODEL_DIR=/path/to/model /path/to/repo/scripts/start.sh
+Path=/path/to/repo
+Icon=/path/to/repo/assets/icon.png
+Terminal=false
+Categories=Development;
+StartupNotify=true
+Keywords=Qwen4;Strata;LLM;

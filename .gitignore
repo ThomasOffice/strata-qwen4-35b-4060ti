@@ -1,0 +1,21 @@
+# Model weights & large binary packs (never commit these)
+*.gguf
+*.gguf.part
+*.safetensors
+pack/
+mtp-rt-blk40/
+mtp/
+run-config.json
+
+# Raw runtime logs (may contain paths or private data)
+*.log
+logs/
+
+# Python & OS noise
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+# Whitelist the tiny expert routing profile (81 KB, frequency table, not weights)
+!profiles/expert-profile-40x256.bin

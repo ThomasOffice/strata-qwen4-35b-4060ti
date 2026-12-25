@@ -1,0 +1,61 @@
+# Extracted numeric metrics only (timestamps, paths, and request text removed).
+prompt 24 tokens = 0 reused + 24 read in 244 ms (98.5 tok/s), 32 generated in 367 ms (87.1 tok/s), drafts accepted 19 of 33, 1 checkpoints
+expert cache: 89.6%
+prompt 24 tokens = 20 reused + 4 read in 29 ms (137.6 tok/s), 32 generated in 347 ms (92.1 tok/s), drafts accepted 17 of 41, 1 checkpoints
+expert cache: 96.9%
+prompt 60 tokens = 0 reused + 60 read in 294 ms (204.3 tok/s), 64 generated in 547 ms (116.9 tok/s), drafts accepted 43 of 77, 1 checkpoints
+expert cache: 93.9%
+prompt 45 tokens = 0 reused + 45 read in 262 ms (171.6 tok/s), 64 generated in 637 ms (100.5 tok/s), drafts accepted 35 of 55, 1 checkpoints
+expert cache: 95.9%
+prompt 113 tokens = 0 reused + 113 read in 375 ms (301.5 tok/s), 6 generated in 52 ms (115.8 tok/s), drafts accepted 4 of 7, 1 checkpoints
+expert cache: 91.1%
+prompt 113 tokens = 108 reused + 5 read in 48 ms (104.7 tok/s), 6 generated in 43 ms (140.4 tok/s), drafts accepted 4 of 6, 1 checkpoints
+expert cache: 91.3%
+prompt 88 tokens = 0 reused + 88 read in 345 ms (255.4 tok/s), 1 generated in 43 ms (23.1 tok/s), drafts accepted 0 of 0, 1 checkpoints
+expert cache: 88.1%
+prompt 89 tokens = 0 reused + 89 read in 292 ms (305.1 tok/s), 6 generated in 68 ms (88.0 tok/s), drafts accepted 3 of 4, 1 checkpoints
+expert cache: 89.2%
+prompt 88 tokens = 0 reused + 88 read in 302 ms (291.9 tok/s), 3 generated in 39 ms (77.7 tok/s), drafts accepted 1 of 3, 1 checkpoints
+expert cache: 93.9%
+prompt 88 tokens = 0 reused + 88 read in 285 ms (309.1 tok/s), 6 generated in 59 ms (102.5 tok/s), drafts accepted 3 of 4, 1 checkpoints
+expert cache: 93.1%
+prompt 82 tokens = 0 reused + 82 read in 302 ms (271.3 tok/s), 54 generated in 804 ms (67.2 tok/s), drafts accepted 15 of 44, 1 checkpoints
+expert cache: 89.7%
+prompt 83 tokens = 0 reused + 83 read in 276 ms (301.3 tok/s), 29 generated in 182 ms (158.9 tok/s), drafts accepted 22 of 30, 1 checkpoints
+expert cache: 91.9%
+prompt 82 tokens = 0 reused + 82 read in 268 ms (306.4 tok/s), 6 generated in 53 ms (112.2 tok/s), drafts accepted 3 of 4, 1 checkpoints
+expert cache: 97.6%
+prompt 86 tokens = 0 reused + 86 read in 288 ms (299.0 tok/s), 4 generated in 37 ms (108.2 tok/s), drafts accepted 2 of 2, 1 checkpoints
+expert cache: 96.6%
+prompt 86 tokens = 0 reused + 86 read in 274 ms (314.1 tok/s), 6 generated in 42 ms (141.4 tok/s), drafts accepted 4 of 5, 1 checkpoints
+expert cache: 96.4%
+prompt 86 tokens = 0 reused + 86 read in 258 ms (333.5 tok/s), 1 generated in 17 ms (58.6 tok/s), drafts accepted 0 of 0, 1 checkpoints
+expert cache: 97.5%
+prompt 87 tokens = 0 reused + 87 read in 275 ms (315.9 tok/s), 23 generated in 153 ms (150.1 tok/s), drafts accepted 16 of 21, 1 checkpoints
+expert cache: 95.0%
+prompt 179 tokens = 0 reused + 179 read in 556 ms (321.7 tok/s), 43 generated in 591 ms (72.7 tok/s), drafts accepted 24 of 48, 1 checkpoints
+expert cache: 65.8%
+prompt 40 tokens = 0 reused + 40 read in 214 ms (186.7 tok/s), 400 generated in 3694 ms (108.3 tok/s), drafts accepted 246 of 379, 1 checkpoints
+expert cache: 91.3%
+prompt 40 tokens = 36 reused + 4 read in 31 ms (128.6 tok/s), 400 generated in 3400 ms (117.6 tok/s), drafts accepted 252 of 385, 1 checkpoints
+expert cache: 95.5%
+prompt 40 tokens = 36 reused + 4 read in 32 ms (125.3 tok/s), 400 generated in 3229 ms (123.9 tok/s), drafts accepted 251 of 429, 1 checkpoints
+expert cache: 96.9%
+prompt 31423 tokens = 0 reused + 31423 read in 8901 ms (3530.4 tok/s), 224 generated in 1928 ms (116.2 tok/s), drafts accepted 153 of 226, 1 checkpoints
+expert cache: 84.7%
+prompt 179 tokens = 0 reused + 179 read in 546 ms (328.1 tok/s), 43 generated in 471 ms (91.3 tok/s), drafts accepted 24 of 44, 1 checkpoints
+expert cache: 90.4%
+prompt 40 tokens = 0 reused + 40 read in 216 ms (185.2 tok/s), 400 generated in 3264 ms (122.6 tok/s), drafts accepted 267 of 360, 1 checkpoints
+expert cache: 92.1%
+prompt 40 tokens = 36 reused + 4 read in 32 ms (125.4 tok/s), 400 generated in 3406 ms (117.4 tok/s), drafts accepted 247 of 377, 1 checkpoints
+expert cache: 96.2%
+prompt 31938 tokens = 0 reused + 31938 read in 8618 ms (3706.0 tok/s), 300 generated in 2831 ms (106.0 tok/s), drafts accepted 183 of 273, 1 checkpoints
+expert cache: 85.7%
+prompt 179 tokens = 0 reused + 179 read in 662 ms (270.6 tok/s), 43 generated in 482 ms (89.1 tok/s), drafts accepted 24 of 52, 1 checkpoints
+expert cache: 90.8%
+prompt 40 tokens = 0 reused + 40 read in 203 ms (196.7 tok/s), 400 generated in 3476 ms (115.1 tok/s), drafts accepted 244 of 375, 1 checkpoints
+expert cache: 92.4%
+prompt 40 tokens = 36 reused + 4 read in 32 ms (123.9 tok/s), 400 generated in 3125 ms (128.0 tok/s), drafts accepted 254 of 374, 1 checkpoints
+expert cache: 94.4%
+prompt 40 tokens = 36 reused + 4 read in 33 ms (120.7 tok/s), 400 generated in 3188 ms (125.5 tok/s), drafts accepted 252 of 385, 1 checkpoints
+expert cache: 94.7%
