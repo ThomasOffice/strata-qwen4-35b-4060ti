@@ -118,8 +118,48 @@ Measured via `POST /slots/0?action=save|restore` (`slot_save_path` in the run co
 
 Behavior with clients that drop `reasoning_content` / `thinking` blocks after a server restart: Strata's `recent_reasoning` map lives in server RAM and is empty after restart, and the session file holds **1 checkpoint at the end of the saved live sequence**. The first request after such a restore gets `0 reused` (one normal full prefill, e.g. 26 s at 100K); the next request already reuses the rebuilt prompt cache (e.g. `99,635 = 99,618 reused + 17 read in 65 ms`). `--prompt-cache-spread` was tested and did **not** change that post-restore behavior.
 
+### 6. GPU overclock (`oc/nvidia-oc`, ABBA)
+
+Persistent overclock applied by `oc/nvidia-oc` (NVML via ctypes, no X needed): **core +150 MHz, memory +3500 MT/s, power limit 182 W**.
+
+Methodology / 方法说明:
+
+- **A** = factory (`CORE_OFFSET=0`, `MEM_OFFSET=0`, `POWER_LIMIT=165`); **B** = adopted (`+150 / +3500 / 182 W`).
+- **One engine process for the whole experiment** — the overclock is switched *live* between arms with `nvidia-oc apply`, so page cache, expert slots and thermal state are shared across arms instead of restarting per arm. 5 s settle before each arm.
+- 1 discarded warm-up arm + **3 rounds of ABBA (A B B A) = 12 arms**, 4 requests per arm (Chinese prose, Python code, JSON output, code-edit refactor), each a 400-token generation. Every prompt carries a unique per-arm prefix so prefill stays cold (`cached_tokens = 0` in all 48 rows).
+- Metrics are engine-reported (`timings.predicted_per_second` for decode, `timings.prompt_per_second` for prefill). Raw rows: [`oc-abba.csv`](oc-abba.csv).
+- The workload prompt texts are a synthetic set written for this test, **not** the requests behind `requests.csv`, so absolute tok/s here are not comparable to the main Results table above.
+
+| Workload / 负载 | A factory median | B overclock median | Δ |
+|---|---:|---:|---:|
+| Chinese prose | 76.9 | 83.8 | **+9.0%** |
+| Python code | 97.5 | 120.0 | **+23.0%** |
+| JSON output | 118.5 | 141.7 | **+19.5%** |
+| Repetitive code edit | 106.8 | 118.2 | **+10.7%** |
+| **All requests (n=24 vs 24)** | **100.7** (mean 96.5) | **118.2** (mean 112.7) | **+17.4%** (mean +16.8%) |
+| Prefill median | 171.3 tok/s | 177.8 tok/s | +3.8% |
+| Draft acceptance | 62.9% | 62.7% | unchanged |
+
+Per-round paired deltas (mean of the two arm medians per config): **+16.6% / +32.1% / +13.5%** — positive in all three rounds. Mann-Whitney U on all 48 decode values (24 vs 24): **p = 0.0106** (two-sided).
+
+Measured clocks while serving (sampled every 2 s per arm):
+
+| | Core avg / peak | Memory | Power peak | Max temp |
+|---|---|---|---|---|
+| A factory | 2,804 / 2,835 MHz | 8,751 MHz | 117–120 W | 57 °C |
+| B overclock | 2,935 / 2,985 MHz | 10,501 MHz | 131–135 W | 57 °C |
+
+Why decode gains +17% but prefill only +4%: the **memory clock rose 20.0%** (8,751 → 10,501 MHz) while the **core rose 4.7%** (2,804 → 2,935 MHz). Decode is bandwidth-bound (expert-cache streaming plus int8 KV reads), prefill is compute-bound (W8A8 INT8 tensor-core GEMM), so each tracks its own bottleneck.
+
+Caveats / 注意事项:
+
+- One stock arm (`r2A5`) collapsed to 70.7 tok/s median with all four requests low — most likely desktop interference; the +17.4% figure **includes** it, and dropping it would raise the stock median to 106.4 (+13.9%).
+- Ordering is not perfectly separated: the two best stock arms (109.2 / 109.7) beat the weakest overclock arm (100.2). Treat +17% as the central estimate, not a floor.
+- Stability (not speed) is what constrained the settings — see the notes in [`../oc/nvidia-oc.conf`](../oc/nvidia-oc.conf): core ≥ +165 MHz silently corrupts INT8 kernels (0.27–2.4% of iterations), memory ≥ +4000 MT/s corrupts GEMM results outright, and +5000 MT/s locks the GPU hard enough to need a reboot.
+
 ## Files / 数据文件
 
 - `requests.csv` — per-request numeric metrics only (token counts, timings, tok/s, draft acceptance). No prompts, no timestamps, no file paths.
 - `sample-metrics.txt` — sanitized plain-text excerpt of the timing lines from the original server log.
 - `tuning-ab.csv` — numeric summaries of the tuning A/B, ABBA, VRAM-reserve and PLE-I/O variants documented above.
+- `oc-abba.csv` — 48 raw rows (12 arms x 4 workloads) of the GPU-overclock ABBA in section 6: per-request token counts, prefill/decode timings and tok/s, draft acceptance, plus the GPU clocks, power and temperature sampled during that arm.

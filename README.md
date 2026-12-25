@@ -56,6 +56,7 @@ Latest verification with the committed profile: a cold 32,033-token prompt was r
 │   └── model-preparation.md       # How to generate trunk40.gguf, pack/, DFlash2 pack
 ├── profiles/
 │   └── expert-profile-40x256.bin  # 81 KB expert routing frequency table (40 layers x 256)
+├── oc/                            # Optional persistent GPU overclock (nvidia-oc + systemd unit + resume hook)
 ├── scripts/
 │   ├── start.sh                   # Generalized server launcher (resolves paths safely)
 │   ├── install-desktop.sh         # Installs GNOME .desktop launcher + icon into ~/.local/share
@@ -158,6 +159,33 @@ Measured with a discarded warm-up pass, interleaved workloads, and ABBA ordering
 | `--ple-io direct` | Engine probe: 4K random unbuffered read only **~57 MB/s** (13,844 rows/s), stall warning | DRAM-less NVMe (`Colorful CN600`) prefers page cache (`mmap`) |
 | `--ple-io ram` | `mlock` of 13.1 GiB fails (hard `RLIMIT_MEMLOCK` = **8 MiB**); falls back to reclaimable pre-faulted pages + 12.4 s slower start | Cannot lock RAM as non-root; warmed `mmap` matches its speed |
 | `--kv-resident` KV streaming / `--kv q4_0` 4-bit KV | KV at 32K is only 0.35 GiB (85 slots); `--kv-grow` already returns slots dynamically | No capacity wall to solve, adds PCIe traffic / precision cost |
+| `nvidia-oc` core `+200 MHz` (the older default in earlier configs) | INT8 attention kernel produces wrong results in **0.64–2.4%** of iterations; +165 MHz still 0.94%, +175 MHz 0.27–0.38% | Silent compute corruption — surfaces as `CUDA error: an illegal memory access was encountered` or plain wrong output, not as a slowdown |
+| `nvidia-oc` memory `+4000` / `+5000 MT/s` | +4000: bf16 GEMM wrong on **every** iteration, 10 GB pattern check fails; +5000: GPU lockup, driver watchdog, reboot required | No usable gain — hardware-level failure |
+
+## Optional: Persistent GPU Overclock (`oc/`)
+
+`oc/` ships a small NVML-based tool (`nvidia-oc`) plus the systemd unit and resume hook that keep it applied across reboots and suspend. It calls NVML directly through ctypes, so it works headless — no X display and no `nvidia-settings` needed.
+
+```bash
+sudo bash oc/install.sh              # installs script + unit + resume hook; keeps an existing /etc/nvidia-oc.conf
+sudo systemctl start nvidia-oc.service
+nvidia-oc status                     # what is actually applied right now
+sudo nvidia-oc reset                 # back to factory at any time
+```
+
+Adopted settings (`oc/nvidia-oc.conf`): **core +150 MHz, memory +3500 MT/s (18 → 21 Gbps), power limit 182 W**.
+
+Measured on this machine with the ABBA protocol in [`benchmarks/README.md`](benchmarks/README.md) — 12 arms, 48 requests, one engine process, overclock switched live between arms:
+
+| | Factory | Overclock | Δ |
+|---|---:|---:|---:|
+| Decode median | 100.7 tok/s | 118.2 tok/s | **+17.4%** (Mann-Whitney p = 0.0106) |
+| Prefill median | 171.3 tok/s | 177.8 tok/s | +3.8% |
+| Draft acceptance | 62.9% | 62.7% | unchanged |
+
+Decode is memory-bandwidth-bound and tracks the memory clock (+20.0%, 8,751 → 10,501 MHz); prefill is compute-bound and tracks the core (+4.7%, 2,804 → 2,935 MHz). Raw rows: [`benchmarks/oc-abba.csv`](benchmarks/oc-abba.csv).
+
+**These settings are stability-limited, not speed-limited.** `oc/nvidia-oc.conf` documents the measured cliffs: core ≥ +165 MHz makes INT8 kernels silently wrong, memory ≥ +4000 MT/s corrupts GEMM results outright, and +5000 MT/s locks the GPU hard enough to need a reboot. That matters here because prefill runs W8A8 INT8 tensor-core GEMM — a silently wrong answer is worse than a crash.
 
 ## License & Credits
 

@@ -1,0 +1,8 @@
+#!/usr/bin/bash
+# 挂起/休眠恢复后重新应用超频。
+# 休眠会让驱动模块重载, 频率偏移会丢失, 所以在 resume 之后补一次。
+# 由 systemd 的 system-sleep 钩子调用, 以 root 运行; 失败不影响系统恢复。
+case ${1:-} in
+  post) /usr/local/bin/nvidia-oc apply || true ;;
+esac
+exit 0
