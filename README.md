@@ -119,4 +119,4 @@ On 24 GB cards (RTX 3090/4090) where the whole model fits in VRAM, engines like 
 - Scripts, config templates, and documentation: **MIT** (see [LICENSE](LICENSE)). Model weights and engines are **not** covered by this license.
 - Built on top of **[Strata](https://github.com/Niko1221/Strata)**.
 - Drafter: **DFlash2** for Qwen4-35B-A3B (fetched/packed by Strata's tooling).
-- Base model: **Qwen4-35B-A3B** (Qwen team) and third-party fine-tuned GGUF weights (see `docs/model-preparation.md` for source placeholders).
+- Base model: **[Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)** by Qwen, using **[AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF)** (`AD-Q4_K_M`, Apache-2.0).

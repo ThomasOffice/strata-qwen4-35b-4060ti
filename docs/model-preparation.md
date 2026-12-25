@@ -11,14 +11,14 @@ Your local model folder (`MODEL_DIR`) should look like this:
 ```
 MODEL_DIR/                          # e.g. ~/LLMs/Qwen4-35B-A3B
 ├── trunk40.gguf                    # ~22 GB (at Q4_K_M): 40-layer trunk, Strata qwen4exp layout
-├── <name>-00002-of-00002.gguf       # ~14 GB: original GGUF shard 2 (provides the PLE / Engram table via --ple-gguf)
+├── Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf  # ~14 GB: GGUF shard 2 (PLE / Engram table via --ple-gguf)
 ├── pack/                           # ~751 MB metadata + tokenizer (plus dense.bin inside pack is ~776 MB)
 │   ├── dense.bin                   # dense non-expert tensors read by Strata's pack loader
 │   ├── index.txt                   # tensor index
 │   ├── native_experts.txt          # byte offsets of experts in trunk40.gguf
 │   └── tokenizer/                  # tokenizer files for the server
 ├── mtp-rt-blk40/                   # (optional) 881 MB native MTP runtime, only used as fallback
-└── mmproj-BF16.gguf                # (optional) ~861 MB vision projector
+└── mmproj-Qwen4-35B-A3B-BF16.gguf  # (optional) ~861 MB vision projector (auto-detected by *mmproj*.gguf)
 
 DRAFT_DIR/                          # default: sibling folder named dflash2/
 ├── qwen4-35b-a3b-dflash2.q4_0.pack # ~387 MB Q4_0 DFlash2 drafter runtime
@@ -29,13 +29,42 @@ DRAFT_DIR/                          # default: sibling folder named dflash2/
 
 ## 1. Base Model Weights / 基础模型权重
 
-You need a Q4_K_M GGUF of a Qwen4-35B-A3B checkpoint (official or a fine-tune):
+The exact model used for all benchmarks in this repo is **AtomicChat's abliterated GGUF**:
 
-- This setup was originally built with a local **Qwen4-35B-A3B-Uncensored** GGUF (`Qwen4-35B-A3B-Uncensored-AD-Q4_K_M`).
-  - **TODO (upstream source link)**: The original Hugging Face repository for the specific uncensored GGUF used on the author's machine was not recorded. If you know it, open an issue or PR to add the link. Any standard Q4_K_M GGUF of `Qwen/Qwen4-35B-A3B` works with the exact same commands.
-- For a stock official run, use Unsloth's dynamic GGUF or the official `ggml-org` / Qwen GGUF. For a 16 GB card + 32–64 GB RAM, Q4_K_M or `UD-IQ4_XS` are good trade-offs.
+- **Repository**: [AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF)
+- **Base model**: [Qwen/Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)
+- **Quantization**: `AD-Q4_K_M` (AtomicChat Dynamic Q4_K_M, imatrix-quantized; ~38.6 GB across two shards)
+- **License**: **Apache-2.0** (per the model card on Hugging Face)
 
-> **License & safety notice**: Fine-tuned "uncensored" models are third-party derivative weights. Respect both Qwen's model license and the derivative author's terms. You are responsible for the outputs.
+### Option A: Split 2-shard version (what the author used)
+
+Download shard 1, shard 2, and the vision projector from that repo into `MODEL_DIR`:
+
+```bash
+# Requires huggingface_hub CLI (`pip install -U huggingface_hub` provides `hf`)
+hf download AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF \
+  Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf \
+  Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf \
+  mmproj-Qwen4-35B-A3B-BF16.gguf \
+  --local-dir "$MODEL_DIR"
+
+# Older huggingface_hub versions use:
+# huggingface-cli download AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF <files...> --local-dir "$MODEL_DIR"
+```
+
+> **Network tip (HF unreachable)**: If `huggingface.co` does not connect from your network, prefix the command with `HF_ENDPOINT=https://hf-mirror.com` to use the HF mirror.
+
+After downloading, only `trunk40.gguf` (built in step 2) and shard 2 are needed at runtime — you can move shard 1 to archive storage once `trunk40.gguf` is built if you want to save disk space (shard 2 is still used via `--ple-gguf`).
+
+### Option B: Single-file GGUF
+
+The same repo also ships a single-file `Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf` (~38.6 GB). If you use that one file instead of shards, pass it as `--gguf` in step 2 and run `scripts/start.sh` with `PLE_SHARD=Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf` (so `--ple-gguf` points to that file for the PLE table).
+
+### Stock official weights (non-uncensored)
+
+If you prefer stock weights, any Q4_K_M GGUF of `Qwen/Qwen4-35B-A3B` (e.g. from `ggml-org/Qwen4-35B-A3B-GGUF`) or Unsloth's dynamic quants works with the exact same commands in steps 2–4.
+
+> **License & safety notice**: The abliterated GGUF is released under Apache-2.0, but it is an "uncensored" derivative — outputs can include content refused by the stock model. You are responsible for how you deploy and use it.
 
 ## 2. Build `trunk40.gguf` (`qwen4_split_gguf.py`)
 

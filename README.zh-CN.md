@@ -112,4 +112,4 @@ MODEL_DIR=/你的/模型目录 DRAFT_DIR=/你的/dflash2目录 ./scripts/start.s
 
 - 脚本、配置模板与文档采用 **MIT** 许可证（见 [LICENSE](LICENSE)）。模型权重与推理引擎本身不受本许可证约束，请遵守各自原始许可证。
 - 基于 **[Strata](https://github.com/Niko1221/Strata)** 构建。
-- 草稿模型使用 **DFlash2**；基础模型为 **Qwen4-35B-A3B** 及其第三方微调 GGUF（具体出处占位说明见 `docs/model-preparation.md`）。
+- 草稿模型使用 **DFlash2**；基础模型为 Qwen 团队的 [Qwen4-35B-A3B](https://huggingface.co/Qwen/Qwen4-35B-A3B)，实测权重来自 **[AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF](https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF)**（`AD-Q4_K_M` 量化，Apache-2.0 许可证）。
