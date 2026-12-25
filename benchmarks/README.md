@@ -40,6 +40,7 @@ Data aggregated from **70 logged requests** (`requests.csv`). All numbers are si
 | Prompt tokens | Reused | Prefill time | Prefill speed | Output tokens | Decode time | Decode speed |
 |---:|---:|---:|---:|---:|---:|---:|
 | 31,938 | 0 | 8.62 s | **3,706.0 tok/s** | 300 | 2.83 s | **106.0 tok/s** |
+| 32,033 (latest verify, `reasoning_budget_tokens=200`) | 0 | 8.36 s | **3,833.3 tok/s** | 500 | 4.00 s | **125.0 tok/s** (answer content 531 chars) |
 | 31,423 | 0 | 8.90 s | **3,530.4 tok/s** | 224 | 1.93 s | **116.2 tok/s** |
 | 40 | 36 | 32 ms | — | 400 | 3.13 s | **128.0 tok/s** |
 | 40 | 0 | 0.20 s | — | 400 | 3.26 s | **122.6 tok/s** |
@@ -51,7 +52,74 @@ Data aggregated from **70 logged requests** (`requests.csv`). All numbers are si
 - Steady-state decode expert-cache hit rate is typically **85%–95%** (median across all logged windows: **92.4%**). Missed experts are computed by concurrent CPU workers (`CpuMoeMissPool`, calibrated to the 6.1 GB/s PCIe link) or streamed over PCIe.
 - Context KV growth borrows VRAM slots elastically from the expert cache (e.g., growing KV to 32K cells borrows 85 slots and moves those cold experts out without reloading the model).
 
+## Tuning A/B & ABBA Experiments / 调优对照实验
+
+Methodology / 方法说明: engine-restart arms are run in strict **ABBA** order after a discarded warm-up pass; within each run, 4 workloads (Chinese prose, Python code, JSON output, repetitive code-edit refactor) are interleaved over 5 rounds and round 1 is dropped. Metrics below are engine-reported decode tok/s (`timings.predicted_per_second`).
+
+Single- and cross-restart runs on a desktop that is also used for browsing have a large **carryover/warm-up drift**: identical `--ple-io mmap` runs measured back-to-back moved from **107.3 → 130.9 tok/s (+21.9%)** purely from OS page-cache warming, CPU/GPU clock ramping and desktop VRAM shifts (expert slots drifted 4,420–4,775). That is why we only adopt candidates that clear an interleaved ABBA baseline.
+
+### 1. VRAM reserve (`--vram-reserve-mib`)
+
+| Reserve (MiB) | Expert slots | VRAM free after load | `nvidia-smi` free idle serving / after 32K | Cold 32K prefill | Decode median range |
+|---|---:|---:|---|---:|---|
+| 384 (old) | 5,193 | 592 MiB | request-start log: **494 MiB (<512 MiB driver warning)** | 3,427.5 tok/s | 124.1–126.3 |
+| 768 | 4,992 | 976 MiB | no <512 MiB warning | 3,698 tok/s | 125.4 |
+| **1,024 (adopted)** | **4,857** | **1,232 MiB** | **1,135 MiB / 1,053–1,052 MiB** | **3,701–3,833 tok/s** | 116.7–127.8 (noise band) |
+| 1,536 | 4,590 | 1,744 MiB | no <512 MiB warning | 3,694 tok/s | 127.1 |
+
+Note: with desktop apps currently holding ~660–1,030 MiB VRAM, `--expert-cache auto` gives 4,764–4,775 slots instead of 4,857; free VRAM outside the model still stays ≥1,050 MiB. `--kv-grow` borrows K/V cells from expert slots and returns them when sessions shrink (at 32K cells K/V takes only **0.35 GiB ≈ 85 slots**; full 262,144 cells is **2.58 GiB** total).
+
+### 2. DFlash2 window & confidence (ABBA, reserve 1024)
+
+| Workload | Base `spec 8 / conf 0.4` (p10–p90) | `spec 6 / conf 0.35` median | Δ median / Δ ABBA block | Base `conf 0.4` | `spec 8 / conf 0.7` median | Δ median / Δ ABBA block |
+|---|---:|---:|---:|---:|---:|---:|
+| Chinese prose | 100.3 (97.7–107.4) | 105.1 | +4.8% / +3.6% (overlapping) | 106.5 | 103.2 | -3.1% / -2.3% |
+| Python code | 138.7 (133.9–146.9) | 138.6 | -0.1% / -0.3% | 142.7 | 126.9 | **-11.1% / -10.9%** |
+| JSON output | 132.4 (127.5–140.3) | 131.6 | -0.6% / -1.8% | 137.6 | 130.8 | -4.9% / -4.6% |
+| Repetitive code edit | 218.8 (202.3–222.6) | 203.2 | **-7.1% / -6.7%** | 222.2 | 220.8 | -0.6% / -1.9% |
+| Draft acceptance (engine log) | **70.0–71.1%** | 69.4–69.5% | — | **71.0–71.1%** | **85.5–86.4%** | — |
+
+Key lesson: `conf 0.7` raises acceptance from 71% to **86%** yet is **slower on code by ~11%** (fewer candidate tokens per verify round → shorter average accepted length). Keep `spec 8 / conf 0.4` and the BF16-selector `q4_0.pack`.
+
+### 3. PCIe / CPU expert routing & other decode knobs
+
+| Variant | Decode median tok/s | Verdict |
+|---|---:|---|
+| Baseline (auto PCIe share + `CpuMoeMissPool` self-calibration, initial `pcie_frac 0.17`) | 125.2–127.8 | Keep |
+| `--pcie-frac 0` (explicit; disables link calibration, all misses on CPU pool) | 123.7 / 128.7 / 131.3 / 132.7 across 4 runs | Within run-to-run noise — not adopted |
+| `--pcie-frac 0.35` (more traffic over the 6.1 GB/s link) | 110.4 | **-13%, worse** |
+| `STRATA_CPU_EXPERTS=0` (disable CPU expert pool) | 67.6 | **-46%, much worse on this CPU/link** |
+| `--draft-conf 0.35` / `--draft-conf 0.5` (at spec 8) | 124.0 / 126.2 | Within noise |
+| `STRATA_HC_SOA128=1` + `STRATA_GDN_PIPE_T8=1` | 121.0 (mean 125.0) | No gain on this machine (other reports measured +2.7–3.5%) |
+
+### 4. PLE table I/O (`--ple-io`)
+
+| `--ple-io` | Startup log / probe | Cold 4K | Cold 32K | Decode median |
+|---|---|---:|---:|---:|
+| `mmap` (kept) run 1 (cold page cache) | baseline | 1,553 tok/s | 3,479 tok/s | 107.3 |
+| `direct` run 1 | probe: 13,844 rows/s (~57 MB/s 4K random), stall warning | 1,641 tok/s | 3,603 tok/s | 108.7 |
+| `ram` run 1 | **mlock failed** (hard `RLIMIT_MEMLOCK` = 8,192 KiB); pre-faulted 13.1 GiB reclaimable pages in 12.4 s | 1,850 tok/s | 3,848 tok/s | 126.8 |
+| `ram` run 2 | mlock failed; PLE pre-fault 0.0 s (already in page cache) | 1,721 tok/s | 3,817 tok/s | 127.4 |
+| `direct` run 2 | 13,951 rows/s | 1,652 tok/s | 3,765 tok/s | 117.4 |
+| `mmap` run 2 (warmed) | same setting as run 1, after warm-up | 1,777 tok/s | **3,865 tok/s** | **130.9** |
+
+Conclusion: on this DRAM-less NVMe (`Colorful CN600 512GB`) and with an 8 MiB memlock limit, plain `mmap` is the right setting once page cache is warm; `direct` is slower on unbuffered 4K random reads and `ram` cannot lock RAM without root raising `RLIMIT_MEMLOCK`.
+
+### 5. Session hydration (disk `SAVE` / `RESTORE` across full server restarts)
+
+Measured via `POST /slots/0?action=save|restore` (`slot_save_path` in the run config). Cold prefill uses greedy `temperature=0` with `reasoning_budget_tokens` so the model finishes thinking and emits an answer.
+
+| Stage | 32K conversation | 100K conversation |
+|---|---:|---:|
+| Cold prompt read (fresh nonce, `reused=0`) | 31,856 tokens in **8.48 s** (3,757 tok/s); earlier 32,033 in 8.36 s | 99,459 tokens in **25.82 s** (3,853 tok/s) |
+| `SAVE` time / file size / tokens saved | **0.67 s** / 493 MiB / 32,462 tokens | **1.04 s** / 1,253.6 MiB / 99,771 tokens |
+| Fresh server process `RESTORE` time | **0.67 s** (`restore_ms` 673.6) | **1.65 s** (`restore_ms` 1653.2) |
+| First follow-up after restore (exact prefix incl. `thinking` blocks) | `31,880 = 31,859 reused + 21 read in 313 ms`; whole turn (500 out) **4.53 s** | — |
+
+Behavior with clients that drop `reasoning_content` / `thinking` blocks after a server restart: Strata's `recent_reasoning` map lives in server RAM and is empty after restart, and the session file holds **1 checkpoint at the end of the saved live sequence**. The first request after such a restore gets `0 reused` (one normal full prefill, e.g. 26 s at 100K); the next request already reuses the rebuilt prompt cache (e.g. `99,635 = 99,618 reused + 17 read in 65 ms`). `--prompt-cache-spread` was tested and did **not** change that post-restore behavior.
+
 ## Files / 数据文件
 
 - `requests.csv` — per-request numeric metrics only (token counts, timings, tok/s, draft acceptance). No prompts, no timestamps, no file paths.
 - `sample-metrics.txt` — sanitized plain-text excerpt of the timing lines from the original server log.
+- `tuning-ab.csv` — numeric summaries of the tuning A/B, ABBA, VRAM-reserve and PLE-I/O variants documented above.

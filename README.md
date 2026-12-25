@@ -8,12 +8,13 @@ Run **Qwen4-35B-A3B** (35B MoE, ~3B active) on a **16 GB GPU over slow PCIe 3.0 
 
 ## Highlights
 
-- **~120 tok/s decode** on a 16 GB card (median **121.5 tok/s** over 17 fixed 400-token generations, peak **133.2 tok/s**).
-- **~3,706 tok/s prefill** on 32K-token prompts (31,938 tokens read in **8.6 s**).
+- **~120 tok/s decode** on a 16 GB card (median **121.5 tok/s** over 17 fixed 400-token generations, peak **133.2 tok/s**; warmed ABBA runs reach **~140 tok/s** median overall).
+- **~3,706–3,833 tok/s prefill** on cold 32K-token prompts (32,033 tokens read from scratch in **8.36 s**).
 - **Works on slow PCIe**: GPU runs at **PCIe 3.0 x8 (~6.1 GB/s)** on a 2014-era Xeon E5-2698B v3 (16C/32T, DDR4) — no PCIe 4.0/5.0, no DDR5 needed.
-- **Hot-expert VRAM cache**: 4,857 of 10,240 experts stay in VRAM (~9.0 GiB), pre-filled from an included 81 KB routing profile in 1.6 s, achieving **85–95% hit rate** during decode.
+- **Hot-expert VRAM cache + real desktop headroom**: ~4,760–4,857 of 10,240 experts stay in VRAM (~9.0 GiB), pre-filled from an included 81 KB routing profile in 1.6 s, achieving **85–95% hit rate** during decode. `--vram-reserve-mib 1024` keeps **>1 GiB VRAM free** for desktop apps (measured 1,135 MiB free while serving idle and ~1,052 MiB after a 32K prompt), avoiding the driver's <512 MiB paging cliff.
 - **Elastic 256K context**: `int8` KV cache that grows on demand and borrows VRAM slots from the expert cache (`--kv-grow`).
-- OpenAI (`/v1/chat/completions`) and Anthropic (`/v1/messages`) compatible HTTP server, with optional vision support.
+- **Disk session hydration**: save a long conversation to disk in ~1 s and restore it into a fresh server process in ~0.7–1.6 s (instead of a 8.5–26 s cold prefill), via `slot_save_path` + `scripts/qwen4-session.sh`.
+- OpenAI (`/v1/chat/completions`) and Anthropic (`/v1/messages`) compatible HTTP server, with vision input enabled (picture reader runs on CPU so it does not eat expert-cache VRAM).
 
 ## Measured Performance
 
@@ -32,7 +33,7 @@ Tested with Strata CLI `0.2.41` / engine `0.1.93` on Fedora Linux 45:
 | Sustained chat (>=100 out, <=2K in) | 19 | **115.8 tok/s** | **117.6 tok/s** | — | 65.1% |
 | Long context (>=20K input) | 4 | **94.6 tok/s** | **92.5 tok/s** | **3,706 tok/s** | 63.8% |
 
-Full data (all 70 logged requests, numeric-only CSV) and sanitized logs are in [`benchmarks/`](benchmarks/README.md).
+Latest verification with the committed profile: a cold 32,033-token prompt was read in **8.36 s (3,833.3 tok/s)** with **125.0 tok/s** decode on the follow-up answer. Full data (all 70 logged requests, numeric-only CSV), sanitized logs, and the **ABBA tuning A/B tables** (VRAM reserve, draft window/confidence, PCIe share, PLE I/O, session save/restore) are in [`benchmarks/`](benchmarks/README.md).
 
 ## Why this works on 16 GB VRAM + PCIe 3.0
 
@@ -57,7 +58,8 @@ Full data (all 70 logged requests, numeric-only CSV) and sanitized logs are in [
 │   └── expert-profile-40x256.bin  # 81 KB expert routing frequency table (40 layers x 256)
 ├── scripts/
 │   ├── start.sh                   # Generalized server launcher (resolves paths safely)
-│   └── install-desktop.sh         # Installs GNOME .desktop launcher + icon into ~/.local/share
+│   ├── install-desktop.sh         # Installs GNOME .desktop launcher + icon into ~/.local/share
+│   └── qwen4-session.sh           # Save / restore / list / delete disk sessions via HTTP
 └── desktop/                       # Reference .desktop template
 ```
 
@@ -69,9 +71,9 @@ Full data (all 70 logged requests, numeric-only CSV) and sanitized logs are in [
 - [Strata](https://github.com/Niko1221/Strata) installed (`strata` CLI on `PATH` or `~/.local/bin/strata`), with the `strata-q4-lite` component installed. Verify with:
   ```bash
   strata --version
-  strata components
+  strata components engines
   ```
-- Python 3 (used only to resolve JSON placeholders in `start.sh`).
+- Python 3 (used by `start.sh` to resolve JSON placeholders and by `qwen4-session.sh` for HTTP JSON).
 - Prepared model directory (see **[docs/model-preparation.md](docs/model-preparation.md)** for exact commands to build `trunk40.gguf`, `pack/`, and the DFlash2 pack):
   - `trunk40.gguf`
   - original GGUF shard containing the PLE table (`*-00002-of-00002.gguf` by default, override with `PLE_SHARD`)
@@ -103,12 +105,59 @@ Server endpoints once running:
 
 Then search for **"启动 Qwen4-35B-A3B (Strata)"** or **"Start Qwen4-35B-A3B (Strata)"** in your application launcher.
 
+## Disk Session Hydration (Save / Restore Long Conversations)
+
+The profile enables Strata's native session files (`"slot_save_path": "sessions"`, resolved against `cwd` = `MODEL_DIR`, so files land in `MODEL_DIR/sessions/`). Zero overhead unless you call `save`/`restore`. Session files are **not** model weights (~0.5 GB per 32K tokens of conversation; server reports ~1.2 GB per 63K-token conversation).
+
+| Stage | 32K conversation | 100K conversation |
+|---|---:|---:|
+| Cold prompt read (`reused=0`) | **~8.4–8.5 s** | **~25.8 s** |
+| Save to disk | **~0.38–0.67 s** | **~1.04 s** |
+| Restore into a fresh server process | **~0.67 s** | **~1.5–1.65 s** |
+| First follow-up right after restore (exact prefix incl. thinking blocks) | 31,859 of 31,880 tokens reused (21 read in 0.31 s) | — |
+
+Using the helper script (replace `PORT` with your server port if not `8080`):
+
+```bash
+# Model must be running via scripts/start.sh
+./scripts/qwen4-session.sh save myproject 8080      # save current live conversation
+./scripts/qwen4-session.sh list                     # list saved .bin files (set MODEL_DIR for path lookup)
+./scripts/qwen4-session.sh restore myproject 8080   # works across full server restarts
+./scripts/qwen4-session.sh delete myproject         # delete a saved file
+```
+
+Or plain HTTP: `POST /slots/0?action=save` with body `{"filename":"myproject.bin"}` (and `action=restore`).
+
+**Two caveats you must know (measured on engine 0.1.93):**
+1. **Continue from the saved tail.** Only **one checkpoint** — the end of the live sequence at save time — is stored in the file. Ask your next question directly on top of that saved conversation tail. Rewinding to an earlier prompt prefix or branching after many parked forks can miss the checkpoint (see upstream issue #10451) and trigger a full re-read.
+2. **Thinking blocks after a server restart.** Strata remembers assistant reasoning for clients that omit `reasoning_content` using an **in-memory map that is cleared on server restart**. After a cross-restart restore:
+   - Clients that send reasoning back (**Anthropic `/v1/messages` with `thinking` blocks**, or OpenAI clients that preserve `reasoning_content`) match the saved token prefix exactly and reuse ~99.9% of restored tokens on the very first turn.
+   - Clients that strip reasoning get **one full prompt re-read** on that first post-restore turn (e.g. ~26 s at 100K), after which prompt/conversation caching resumes normally (`99,618 reused + 17 read` on the next turn). Restoring does not error in either case.
+
+Also enabled in the profile: `--conversation-cache-min-tokens 2048`, so tiny side questions (~90 tokens) no longer get parked into RAM conversation slots and evict long conversations.
+
 ## Tuning Tips
 
-- **VRAM OOM on desktop?** Increase `--vram-reserve-mib` from `1024` to `1536` or `2048` in `config/strata-qwen4.example.json`, or close browser GPU tabs before starting. The profile uses `--expert-cache auto`, so a smaller VRAM reserve will automatically shrink the expert cache.
+- **VRAM headroom for desktop apps**: `--vram-reserve-mib 1024` was A/B-tested against `384 / 768 / 1536`. The old `384` left only **494 MiB free at request start** (below the engine's 512 MiB driver-paging warning threshold). `1024` costs ~336 expert slots (~6.6% of cache) with **no measurable decode or prefill loss** and keeps >1 GiB free. Need more VRAM for Blender/video tools? Use `1536` (also measured cost-free) or launch those apps **before** starting Strata so `--expert-cache auto` sizes the cache around them.
+- **Thinking eats `max_tokens`?** This profile sets `"effort": "high"`, `"thinking": "on"`. With greedy `temperature: 0` and a small `max_tokens` (e.g. 600), long thinking can consume the entire budget and return **empty `content`**. Either use the model card sampling (server default for thinking: `temperature=1.0, top_p=0.95, top_k=20`), raise `max_tokens`, or pass `"reasoning_budget_tokens": 2000` per request (Strata closes thinking cleanly and writes the answer).
+- **Draft vocabulary (corrected)**: the `draft_vocab.bin` that Strata's `drafting fetch` ships **is already the CJK subset** (106,299 tokens) — Chinese drafting needs no rebuild. Pure English/code users can optionally switch `--mtp-draft-vocab` to Strata's `draft_vocab_en.bin` (~40.5K tokens; Strata measured +3.1% on English prompts). See `docs/model-preparation.md`.
 - **Too slow on 8 GB cards?** This profile is tuned for 16 GB. For <=12 GB, reduce `--max-context` to `32768` and consider the `--q4_0-selector` DFlash2 pack variant to save ~174 MiB.
-- **Chinese prompt drafting**: If draft acceptance is low in Chinese, extend `draft_vocab.bin` with CJK tokens using Strata's `tools/draft_vocab.py --add cjk` (see `docs/model-preparation.md`).
-- **Context length**: Default is `262,144` (`262K`) with `int8` KV. KV cache starts small in VRAM and grows elastically. Raising it higher on 16 GB will eat into the expert cache and lower decode speed.
+- **Context length**: Default is `262,144` (256K) with `int8` KV. KV cache starts at 16,384 cells (0.20 GiB) and grows elastically (only 0.35 GiB / ~85 expert slots at 32K cells; 2.58 GiB total at 256K). Raising it higher on 16 GB will eat into the expert cache at very long contexts.
+
+### Tested and deliberately NOT adopted (ABBA A/B on this machine)
+
+Measured with a discarded warm-up pass, interleaved workloads, and ABBA ordering — cross-start drift from cold page cache and desktop load alone reached **+21.9%** on identical configs, so single runs are never trusted. Full tables in [`benchmarks/README.md`](benchmarks/README.md) and `benchmarks/tuning-ab.csv`.
+
+| Candidate | Measured result | Why rejected |
+|---|---|---|
+| `--draft-conf 0.7` (Control's slot-based step for 3,000–7,500 slots) | Acceptance **71% → 86%**, yet Python code decode **142.7 → 126.9 tok/s (-10.9%)** | Fewer drafted tokens per verify round → lower tokens/round despite higher hit ratio |
+| `--spec 6 --draft-conf 0.35` (Control's generic Qwen4 GGUF recipe) | Prose +4.8% (overlapping p10–p90), code -0.1%, **repetitive code edits -6.7%** (218.8 → 203.2) | Window 8 wins on copy/suffix-heavy work on this setup |
+| `--pcie-frac 0.35` | Decode **110.4 tok/s** vs **125.2–127.8** baseline | 6.1 GB/s PCIe link cannot feed more missed experts over DMA |
+| `STRATA_CPU_EXPERTS=0` | Decode **67.6 tok/s (-46%)** | CPU expert pool is essential for uncached experts on this CPU |
+| `--pcie-frac 0` / `--draft-conf 0.35` / `0.5` / `STRATA_HC_SOA128` + `STRATA_GDN_PIPE_T8` | Differences within cross-run noise band | Unproven difference ≠ improvement |
+| `--ple-io direct` | Engine probe: 4K random unbuffered read only **~57 MB/s** (13,844 rows/s), stall warning | DRAM-less NVMe (`Colorful CN600`) prefers page cache (`mmap`) |
+| `--ple-io ram` | `mlock` of 13.1 GiB fails (hard `RLIMIT_MEMLOCK` = **8 MiB**); falls back to reclaimable pre-faulted pages + 12.4 s slower start | Cannot lock RAM as non-root; warmed `mmap` matches its speed |
+| `--kv-resident` KV streaming / `--kv q4_0` 4-bit KV | KV at 32K is only 0.35 GiB (85 slots); `--kv-grow` already returns slots dynamically | No capacity wall to solve, adds PCIe traffic / precision cost |
 
 ## License & Credits
 

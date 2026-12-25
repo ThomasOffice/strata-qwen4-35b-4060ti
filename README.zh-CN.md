@@ -8,12 +8,13 @@
 
 ## 亮点
 
-- **约 120 tok/s 解码**：16 GB 显卡上 17 次定长 400-token 生成的**中位速度为 121.5 tok/s**，峰值 **133.2 tok/s**。
-- **约 3,706 tok/s 预填充**：31,938 token 的长提示仅用 **8.6 秒**读完。
+- **约 120 tok/s 解码**：16 GB 显卡上 17 次定长 400-token 生成的**中位速度为 121.5 tok/s**，峰值 **133.2 tok/s**（充分预热后的 ABBA 测试整体中位可达 ~140 tok/s）。
+- **3,706–3,833 tok/s 预填充**：32K token 冷提示最快 **8.36 秒**从零读完（32,033 token）。
 - **老平台 / 慢 PCIe 也能跑**：显卡只跑在 **PCIe 3.0 x8（实测链路约 6.1 GB/s）** 上，CPU 是 2014 年的 Xeon E5-2698B v3（16 核 32 线程、AVX2），内存为普通 DDR4——不需要 PCIe 4.0/5.0，也不需要 DDR5。
-- **热点专家常驻显存**：10,240 个专家中有 **4,857 个常驻显存**（约占 9.0 GiB），利用仓库附带的 81 KB 路由画像在 1.6 秒内预填完毕，解码命中率高达 **85%–95%**。
+- **热点专家常驻显存 + 桌面显存余量充足**：约 **4,760–4,857 个**专家常驻显存（~9.0 GiB），利用仓库附带的 81 KB 路由画像在 1.6 秒内预填完毕，解码命中率 **85%–95%**。`--vram-reserve-mib 1024` 在运行期间给日常桌面软件留出 **超过 1 GiB 空闲显存**（实测服务空闲时 `nvidia-smi` 剩 1,135 MiB，跑完 32K 提示后剩 ~1,052 MiB），避开驱动 <512 MiB 换页掉速悬崖。
 - **弹性 256K 上下文**：`int8` KV 缓存按需增长，显存不足时自动从专家缓存借槽位（`--kv-grow`），不用重载模型。
-- 提供 OpenAI（`/v1/chat/completions`）和 Anthropic（`/v1/messages`）兼容接口，支持视觉输入（可选）。
+- **磁盘会话水合**：长会话落盘约 1 秒，跨进程/跨重启恢复仅约 **0.7–1.6 秒**（免去 8.5–26 秒冷读 prompt），通过 `slot_save_path` 和 `scripts/qwen4-session.sh` 使用。
+- 提供 OpenAI（`/v1/chat/completions`）和 Anthropic（`/v1/messages`）兼容接口；已开启视觉输入（读图编码器跑在 CPU 上，不占专家缓存显存）。
 
 ## 实测性能
 
@@ -32,7 +33,7 @@
 | 常规对话（输出 ≥100、输入 ≤2K） | 19 | **115.8 tok/s** | **117.6 tok/s** | — | 65.1% |
 | 长上下文（输入 ≥20K token） | 4 | **94.6 tok/s** | **92.5 tok/s** | **3,706 tok/s** | 63.8% |
 
-完整 70 条请求的数值数据（CSV，不含任何提示词）和脱敏日志见 [`benchmarks/`](benchmarks/README.md)。
+最新正式配置验收：32,033 token 冷提示 **8.36 秒**读完（**3,833.3 tok/s**），随后正文解码 **125.0 tok/s**。完整 70 条请求的数值数据（CSV，不含任何提示词）、脱敏日志，以及 **ABBA 调优对照实验表**（显存预留、草稿窗口/置信度、PCIe 分流、PLE I/O、会话水合）见 [`benchmarks/`](benchmarks/README.md)。
 
 ## 为什么 16 GB 显存 + PCIe 3.0 能跑这么快
 
@@ -57,7 +58,8 @@
 │   └── expert-profile-40x256.bin  # 81 KB 专家路由频率画像（40 层 × 256 专家）
 ├── scripts/
 │   ├── start.sh                   # 通用启动脚本（自动替换路径、检测端口和文件）
-│   └── install-desktop.sh         # 安装 GNOME 桌面快捷方式与图标
+│   ├── install-desktop.sh         # 安装 GNOME 桌面快捷方式与图标
+│   └── qwen4-session.sh           # 通过 HTTP 保存 / 恢复 / 列出 / 删除磁盘会话
 └── desktop/                       # 参考用 .desktop 模板
 ```
 
@@ -69,9 +71,9 @@
 - 已安装 [Strata](https://github.com/Niko1221/Strata)（`strata` 在 `PATH` 中或位于 `~/.local/bin/strata`），并已安装 `strata-q4-lite` 组件：
   ```bash
   strata --version
-  strata components
+  strata components engines
   ```
-- Python 3（仅 `start.sh` 用来把模板里的占位路径替换为真实路径）。
+- Python 3（`start.sh` 用来替换模板占位路径，`qwen4-session.sh` 用来发 HTTP 请求）。
 - 按 **[docs/model-preparation.md](docs/model-preparation.md)** 准备好模型目录（生成 `trunk40.gguf`、`pack/` 以及 DFlash2 草稿包）。默认还需要原始 GGUF 的第 2 个分片（`*-00002-of-00002.gguf`，提供 PLE 表）以及可选的视觉投影 `*mmproj*.gguf`。
 
 ### 2. 启动服务
@@ -97,12 +99,59 @@ MODEL_DIR=/你的/模型目录 DRAFT_DIR=/你的/dflash2目录 ./scripts/start.s
 
 之后在系统应用列表里搜索 **“启动 Qwen4-35B-A3B (Strata)”** 即可点击启动。
 
+## 磁盘会话水合（长会话存盘与跨重启恢复）
+
+配置模板已开启 Strata 原生会话文件功能（`"slot_save_path": "sessions"`，相对于 `cwd` 即 `MODEL_DIR` 解析，文件落在 `MODEL_DIR/sessions/`）。不调用时不产生任何运行开销；会话文件不是模型权重（32K token 约 0.5 GB，服务端提示 63K token 约 1.2 GB）。
+
+| 阶段 | 32K 会话 | 100K 会话 |
+|---|---:|---:|
+| 冷读 prompt（`reused=0` 全量重算） | **~8.4–8.5 秒** | **~25.8 秒** |
+| 存盘耗时 | **~0.38–0.67 秒** | **~1.04 秒** |
+| 全新服务进程恢复耗时 | **~0.67 秒** | **~1.5–1.65 秒** |
+| 恢复后首轮续问（前缀完全一致，含思考块） | 复用 31,859 / 31,880 token（仅新读 21 个、0.31 秒） | — |
+
+用自带脚本操作（非 8080 端口就把端口写在后面）：
+
+```bash
+# 需先通过 scripts/start.sh 启动模型
+./scripts/qwen4-session.sh save myproject 8080      # 保存当前活动会话
+MODEL_DIR=/你的/模型目录 ./scripts/qwen4-session.sh list   # 列出已存 .bin 文件（list/delete 需要 MODEL_DIR 定位目录）
+./scripts/qwen4-session.sh restore myproject 8080   # 支持服务完全重启后恢复
+./scripts/qwen4-session.sh delete myproject         # 删除存档文件
+```
+
+也可以直接调 HTTP：`POST /slots/0?action=save`，请求体 `{"filename":"myproject.bin"}`（恢复改成 `action=restore`）。
+
+**两个必须知道的注意点（引擎 0.1.93 实测）：**
+1. **要从原对话末尾接着问。** 会话文件只保存 **1 个检查点**，位置在存盘时的对话最末尾。恢复后直接基于这段已恢复的对话追加新问题，复用率最高；往回退到更早的 prompt 位置（或多次分叉驻留后）可能匹配不上该检查点而触发全量重读（见上游 issue #10451）。
+2. **跨重启恢复后，历史思考块决定首轮能否免重读。** Strata 靠**服务进程内存里的映射表**为省略 `reasoning_content` 的客户端补回思考内容，服务重启后这张表就清空了：
+   - 客户端回传思考内容时（**Anthropic `/v1/messages` 带 `thinking` 块**，或保留 `reasoning_content` 的客户端），token 前缀与保存序列完全一致，恢复后第一轮就能复用 ~99.9% 的 KV。
+   - 客户端丢弃思考块时，恢复后的**第一轮会全量重读一次 prompt**（例如 100K 约 26 秒），随后缓存恢复正常（下一轮实测 `99,618 reused + 17 read`）。两种情况都不会报错。
+
+模板里同时加了 `--conversation-cache-min-tokens 2048`：几十 token 的短侧边问答不再占用内存驻留槽去挤掉长会话的快照。
+
 ## 调优建议
 
-- **桌面环境报显存不足（OOM）**：把 `config/strata-qwen4.example.json` 里的 `--vram-reserve-mib` 从 `1024` 调到 `1536` 或 `2048`，或先关掉占用显存的浏览器硬件加速标签页。`--expert-cache auto` 会自动按剩余显存缩减专家槽位数。
+- **给日常桌面留显存**：`--vram-reserve-mib` 已对 `384 / 768 / 1024 / 1536` 做过 A/B。旧的 `384` 让请求开始时只剩 **494 MiB** 空闲（低于引擎 512 MiB 警戒线）；提到 `1024` 只少约 336 个专家槽（缓存的 ~6.6%），实测解码和预读均无可见损失，换来 >1 GiB 稳定空闲。要跑 Blender/剪辑等吃显存的软件，可调到 `1536`（同样实测无代价），或**先打开这些软件再启动模型**让 `--expert-cache auto` 自动按剩余显存分配槽位。
+- **思考耗尽 `max_tokens` 导致没正文？** 配置默认 `"effort": "high"`、`"thinking": "on"`。若请求写死 `temperature: 0` 且 `max_tokens` 太小（如 600），思考可能把预算全部用完、`content` 为空。建议沿用模型卡采样（thinking 模式下服务端默认 `temperature=1.0, top_p=0.95, top_k=20`）、调大 `max_tokens`，或在请求里加 `"reasoning_budget_tokens": 2000`（引擎会按时收尾思考并输出答案）。
+- **草稿词表说明（已勘误）**：Strata `drafting fetch` 自带的 `draft_vocab.bin` **本身就是 CJK 词表子集**（106,299 个 token），中文草稿无需重新生成。纯英文/代码场景可以把 `--mtp-draft-vocab` 指向 Strata 附带的 `draft_vocab_en.bin`（~40,525 token，Strata 实测英文提示解码 +3.1%）。详见 `docs/model-preparation.md`。
 - **8–12 GB 显存显卡**：本配置针对 16 GB 调优。小显存卡建议把 `--max-context` 降到 `32768`，并考虑用 `dflash2_pack.py --q4_0 --q4_0-selector` 生成草稿包以再省约 174 MiB 显存（代价是草稿接受率略降约 4%）。
-- **中文生成接受率低**：默认草稿词表偏英文和代码，可以用 Strata 自带 `tools/draft_vocab.py --add cjk` 给 `draft_vocab.bin` 补充汉字词元（命令见 `docs/model-preparation.md`）。
-- **上下文长度**：默认上限 `262,144`（256K），KV 类型 `int8` 且按需增长。继续调大上限会挤占专家缓存空间，反而降低解码速度。
+- **上下文长度**：默认上限 `262,144`（256K），KV 类型 `int8` 且按需增长（初始仅 16,384 格 / 0.20 GiB；32K 时 0.35 GiB / 约 85 个槽；256K 满配共 2.58 GiB）。继续调大上限到 512K/1M 才会在长上下文挤占专家缓存。
+
+### 已实测并明确否决的参数（本机 ABBA 对照）
+
+测试先跑预热丢弃、负载交错、ABBA 排序——同一配置仅因页缓存冷热和桌面负载不同，跨次漂移就能达到 **+21.9%**，因此绝不拿单次对比下结论。完整数据表见 [`benchmarks/README.md`](benchmarks/README.md) 和 `benchmarks/tuning-ab.csv`。
+
+| 候选参数 | 实测结果 | 不采用原因 |
+|---|---|---|
+| `--draft-conf 0.7`（Control 按 3,000–7,500 槽分档的规则值） | 接受率 **71% → 86%**，但 Python 代码解码 **142.7 → 126.9 tok/s（-10.9%）** | 每轮送验草稿变少、平均接受长度下降；典型的“接受率升但变慢” |
+| `--spec 6 --draft-conf 0.35`（Control 通用 Qwen4 GGUF 配方） | 散文 +4.8%（p10–p90 重叠），代码 -0.1%，**重复代码编辑 -6.7%**（218.8 → 203.2） | 本配置下窗口 8 更适合带前文查找草稿的重复/编辑类负载 |
+| `--pcie-frac 0.35` | 解码 **110.4 tok/s**（基线 125.2–127.8） | 6.1 GB/s 的 PCIe 链路喂不饱更多 DMA 专家流量 |
+| `STRATA_CPU_EXPERTS=0` | 解码 **67.6 tok/s（-46%）** | 本机 CPU 专家池对未命中专家至关重要，不能关 |
+| `--pcie-frac 0` / `--draft-conf 0.35` / `0.5` / `STRATA_HC_SOA128` + `STRATA_GDN_PIPE_T8` | 差异均落在跨次噪声带内 | “未证明有差异”不等于提升 |
+| `--ple-io direct` | 引擎实测未缓冲 4K 随机读仅 **~57 MB/s**（13,844 行/秒），提示可能卡顿 | 无独立缓存（DRAM-less）NVMe 更适合走页缓存 `mmap` |
+| `--ple-io ram` | 13.1 GiB `mlock` 失败（硬 `RLIMIT_MEMLOCK` 仅 **8 MiB**），退化为可回收预填页且启动慢 12.4 秒 | 非 root 锁不住内存；页缓存热后 `mmap` 速度相当 |
+| `--kv-resident` KV 内存分层 / `--kv q4_0` 4-bit KV | 32K KV 仅占 0.35 GiB（85 槽），`--kv-grow` 已按需借还槽位 | 没有容量墙要解决，反而增加 PCIe 读取或精度代价 |
 
 ## 许可证与致谢
 

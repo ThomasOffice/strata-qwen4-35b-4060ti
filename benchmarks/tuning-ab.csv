@@ -1,0 +1,24 @@
+category,variant,detail,decode_median_tps,cold32k_prefill_tps,slots,free_after_load_mib,accept_pct,adopted
+vram_reserve,reserve_384,3 workloads x3 rounds + cold 32K,124.1,3427.5,5193,592,,no
+vram_reserve,reserve_384_repeat,same config repeat run,126.3,,5193,592,,no
+vram_reserve,reserve_768,3 workloads x3 rounds + cold 32K,125.4,3698,4992,976,,no
+vram_reserve,reserve_1024,adopted (4857 slots at this desktop load),127.8,3706.0,4857,1232,64.8,yes
+vram_reserve,reserve_1024_repeat2,repeat run,127.6,3701,4857,1232,,yes
+vram_reserve,reserve_1024_repeat3,repeat run,116.7,3701,4857,1232,,yes
+vram_reserve,reserve_1536,3 workloads x3 rounds + cold 32K,127.1,3694,4590,1744,,no
+decode_pcie_cpu,base_auto_pcie,prompt-based auto pcie_frac (initial 0.17; CpuMoeMissPool calib),127.8,3706.0,4857,1232,64.8,yes
+decode_pcie_cpu,pcie_frac_0,4 runs medians 123.7-132.7 (means 124.8-130.9),128.7,3706.7,4857,1232,64.0,no
+decode_pcie_cpu,pcie_frac_035,more misses forced over PCIe,110.4,,4857,1232,,no
+decode_pcie_cpu,cpu_experts_0,STRATA_CPU_EXPERTS=0 (pure GPU DMA),67.6,,4857,1232,,no
+decode_spec_draft,draft_conf_035,draft-conf 0.35 (spec 8),124.0,,4857,1232,,no
+decode_spec_draft,draft_conf_050,draft-conf 0.5 (spec 8),126.2,,4857,1232,,no
+decode_spec_draft,hc_soa128_gdn_t8,STRATA_HC_SOA128=1 + STRATA_GDN_PIPE_T8=1,121.0,,4857,1232,,no
+abba_spec_conf,base_spec8_conf04,ABBA Group A/B (per-workload medians in benchmarks/README.md),,,4775,,71.0,yes
+abba_spec_conf,w6c035,spec 6 draft-conf 0.35: prose +4.8% (overlap) / code -0.1% / edit -6.7%,,,4689-4775,,69.4,no
+abba_spec_conf,w8c07,spec 8 draft-conf 0.7: code -11.1% despite accept 71%->86%,,,4770-4775,,86.4,no
+ple_io,mmap_run1,first cold run (page cache cold),107.3,3478.8,4573,,,yes
+ple_io,direct_run1,direct 4K random probe 13844 rows/s (~57 MB/s),108.7,3603.4,4568,,,no
+ple_io,ram_run1,mlock failed (RLIMIT_MEMLOCK); pre-faulted reclaimable pages in 12.4s,126.8,3848.4,4586,,,no
+ple_io,ram_run2,mlock failed; PLE pre-fault 0.0s from warm page cache,127.4,3817.4,4532,,,no
+ple_io,direct_run2,direct 4K random probe 13951 rows/s (~57 MB/s),117.4,3764.5,4495,,,no
+ple_io,mmap_run2,same config as mmap_run1 after warmup -> +21.9% drift,130.9,3864.8,4420,,,yes

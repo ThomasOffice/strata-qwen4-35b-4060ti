@@ -6,6 +6,7 @@ pack/
 mtp-rt-blk40/
 mtp/
 run-config.json
+sessions/
 
 # Raw runtime logs (may contain paths or private data)
 *.log

@@ -32,7 +32,9 @@
     "8",
     "--spec",
     "2",
-    "--vision"
+    "--vision",
+    "--conversation-cache-min-tokens",
+    "2048"
   ],
   "cwd": "@MODEL_DIR@",
   "tokenizer": "@MODEL_DIR@/pack/tokenizer",
@@ -66,5 +68,6 @@
     "mmproj": "@MODEL_DIR@/mmproj-BF16.gguf",
     "model": "@MODEL_DIR@/trunk40.gguf",
     "gpu": false
-  }
+  },
+  "slot_save_path": "sessions"
 }

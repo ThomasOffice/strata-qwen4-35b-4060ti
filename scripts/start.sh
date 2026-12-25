@@ -159,6 +159,7 @@ echo "  dir      : $MODEL_DIR"
 echo "  drafter  : DFlash2 (--spec 8 --draft-conf 0.4)"
 echo "  profile  : $RUN_CONFIG"
 echo "  context  : 262144 tokens max, K/V int8 (elastic)"
+echo "  sessions : save/restore on ($MODEL_DIR/sessions; helper: $REPO_DIR/scripts/qwen4-session.sh)"
 echo "  address  : http://127.0.0.1:${PORT}/v1  |  /v1/messages (Anthropic)"
 echo
 echo "  First start locks experts into RAM and can take 1-3 minutes."

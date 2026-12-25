@@ -21,8 +21,8 @@ MODEL_DIR/                          # e.g. ~/LLMs/Qwen4-35B-A3B
 └── mmproj-Qwen4-35B-A3B-BF16.gguf  # (optional) ~861 MB vision projector (auto-detected by *mmproj*.gguf)
 
 DRAFT_DIR/                          # default: sibling folder named dflash2/
-├── qwen4-35b-a3b-dflash2.q4_0.pack # ~387 MB Q4_0 DFlash2 drafter runtime
-└── draft_vocab.bin                 # draft-head token subset (int32 ids)
+├── qwen4-35b-a3b-dflash2.q4_0.pack # ~387 MiB Q4_0 matrices + BF16 selector DFlash2 pack
+└── draft_vocab.bin                 # draft-head token subset (uint32 LE ids, 106,299 tokens for Strata's default CJK subset)
 ```
 
 ---
@@ -70,10 +70,12 @@ If you prefer stock weights, any Q4_K_M GGUF of `Qwen/Qwen4-35B-A3B` (e.g. from 
 
 Published Qwen4 GGUF files have 41 blocks (`block_count` 41: 40 trunk layers + 1 in-file MTP block `blk.40`) and merged tensors (`attn_qkv_gate`, etc.) in llama.cpp layout. Strata's `qwen4exp` layout wants the 40 trunk layers alone with tensors unmerged.
 
-Use Strata's bundled tool `tools/qwen4_split_gguf.py` (inside Strata's installation directory — find it with `strata components` or under `~/.local/share/strata/terminal/current/tools/`):
+Use Strata's bundled tool `tools/qwen4_split_gguf.py` (inside Strata's installation directory — under `~/.local/share/strata/terminal/current/tools/`, or `~/.local/share/strata/components/control/<version>/tools/` for the active Control component):
 
 ```bash
 STRATA_TOOLS="$HOME/.local/share/strata/terminal/current/tools"
+# If that symlink is older than your installed Control, point to the active component tools instead:
+# STRATA_TOOLS="$HOME/.local/share/strata/components/control/0.1.93/tools"
 
 python3 "$STRATA_TOOLS/qwen4_split_gguf.py" \
   --gguf /path/to/model-00001-of-00002.gguf \
@@ -130,14 +132,16 @@ python3 "$STRATA_TOOLS/dflash2_pack.py" \
   "$DRAFT_DIR/qwen4-35b-a3b-dflash2.q4_0.pack" \
   --q4_0
 
-# Optional: generate a draft vocabulary subset with CJK support (important for Chinese prompts!)
+# Optional: build a custom draft vocabulary subset yourself (usually unnecessary — see note below)
 python3 "$STRATA_TOOLS/draft_vocab.py" \
   --gguf /path/to/model-00001-of-00002.gguf \
   --add cjk \
   --out "$DRAFT_DIR/draft_vocab.bin"
 ```
 
-> **Tip on Chinese performance**: The stock draft vocabulary was built mainly from English and code. Running `draft_vocab.py --add cjk` adds Han/CJK tokens to `draft_vocab.bin` so Chinese text drafts well.
+> **Draft vocabulary note (corrected for Control 0.1.93)**: `strata drafting fetch` already writes Strata's default `draft_vocab.bin`, which **is the CJK-capable subset** (106,299 uint32 LE ids = 425,196 bytes; sha256 `b1e1d3a7a9e4bf862dcd5923ce661fb59bbd07907e594df5cf86a62ac235cb91` — matches `control/data/draft_vocab.bin` byte-for-byte). Chinese prompts draft well with it as-is; DFlash2 also requires `--mtp-draft-vocab` to point at a valid subset file (`drafting` maps it to the draft head).
+>
+> **English/code-only workloads**: Strata also ships `draft_vocab_en.bin` in `control/data/` (40,525 ids, 162,100 bytes). Strata's setup tip measured **+3.1% decode on English prompts** with the English subset (smaller draft LM head, slightly less CJK coverage). To try it without touching the default, copy it next to the default and change `--mtp-draft-vocab` in `user_args` (or copy it over `$DRAFT_DIR/draft_vocab.bin` and pass `DRAFT_DIR` accordingly).
 
 ## 5. Optional: Native MTP Runtime (`mtp-rt-blk40/`)
 
@@ -171,5 +175,6 @@ The run profile uses `"exe": "component:strata-q4-lite"`. Verify your Strata ins
 
 ```bash
 strata --version
-strata components
+strata components engines   # lists installed engine components and which one is active
+strata serve --profile /path/to/run-config.json --plan   # dry-run: inspect resolved engine flags without loading weights
 ```
